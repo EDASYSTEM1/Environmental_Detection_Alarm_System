@@ -54,45 +54,54 @@ module vga_history #(
     output reg         [15:0] l_max
 );
 
-    // ---------------- 实时值量化函数（纯乘加移位，零除法）----------------
-    // 温度 -100..600 -> 偏移 0..700 -> *187 >> 10 -> 0..127
-    function [6:0] quant_temp;
-        input signed [15:0] v;
-        reg signed [16:0] shifted;
-        reg        [10:0] clamped;
-        reg        [18:0] prod;
-        begin
-            shifted = $signed({v[15], v}) + 17'sd100;
-            if (shifted <= 17'sd0)
-                clamped = 11'd0;
-            else if (shifted >= 17'sd700)
-                clamped = 11'd700;
-            else
-                clamped = shifted[10:0];
-            // 187 = 128 + 32 + 16 + 8 + 2 + 1
-            prod = ({8'd0, clamped} << 7) + ({8'd0, clamped} << 5)
-                 + ({8'd0, clamped} << 4) + ({8'd0, clamped} << 3)
-                 + ({8'd0, clamped} << 1) + {8'd0, clamped};
-            quant_temp = (prod[18:10] >= 9'd127) ? 7'd127 : prod[16:10];
-        end
-    endfunction
+    // ---------------- 实时值量化 2 级流水（纯移位加减，零除法，单周期 100 MHz 收敛）----------------
+    // Stage 1: 温度偏移 + 限幅 (0..700)，湿度/光照限幅 (0..1000)
+    wire signed [16:0] t_shifted_w = $signed({temp_x10[15], temp_x10}) + 17'sd100;
+    wire        [10:0] t_clamped_w = (t_shifted_w <= 17'sd0)   ? 11'd0   :
+                                     (t_shifted_w >= 17'sd700) ? 11'd700 :
+                                                                 t_shifted_w[10:0];
+    wire        [10:0] h_clamped_w = (humi_x10 >= 16'd1000) ? 11'd1000 : humi_x10[10:0];
+    wire        [10:0] l_clamped_w = (lux      >= 16'd1000) ? 11'd1000 : lux[10:0];
 
-    // 湿度/光照 0..1000 -> *131 >> 10 -> 0..127
-    function [6:0] quant_1000;
-        input [15:0] v;
-        reg [10:0] clamped;
-        reg [18:0] prod;
-        begin
-            clamped = (v >= 16'd1000) ? 11'd1000 : v[10:0];
-            // 131 = 128 + 2 + 1
-            prod = ({8'd0, clamped} << 7) + ({8'd0, clamped} << 1) + {8'd0, clamped};
-            quant_1000 = (prod[18:10] >= 9'd127) ? 7'd127 : prod[16:10];
-        end
-    endfunction
+    reg [10:0] t_clamp_r;
+    reg [10:0] h_clamp_r;
+    reg [10:0] l_clamp_r;
 
-    wire [6:0] cur_tq = quant_temp(temp_x10);
-    wire [6:0] cur_hq = quant_1000(humi_x10);
-    wire [6:0] cur_lq = quant_1000(lux);
+    // Stage 2: 常数缩放 + 饱和截断 -> 寄存后直接送入分布式 RAM 写口（0 级组合入 RAM）
+    // 温度 0..700 -> *187 >> 10 -> 0..127，利用 187 = (256 - 64) - (4 + 1) 减少加法器树深度
+    wire [18:0] t_hi_w   = ({8'd0, t_clamp_r} << 8) - ({8'd0, t_clamp_r} << 6);
+    wire [18:0] t_lo_w   = ({8'd0, t_clamp_r} << 2) + {8'd0, t_clamp_r};
+    wire [18:0] t_prod_w = t_hi_w - t_lo_w;
+    wire [6:0]  t_q_w    = (t_prod_w[18:10] >= 9'd127) ? 7'd127 : t_prod_w[16:10];
+
+    // 湿度/光照 0..1000 -> *131 >> 10 -> 0..127 (131 = 128 + 2 + 1)
+    wire [18:0] h_prod_w = ({8'd0, h_clamp_r} << 7) + ({8'd0, h_clamp_r} << 1) + {8'd0, h_clamp_r};
+    wire [6:0]  h_q_w    = (h_prod_w[18:10] >= 9'd127) ? 7'd127 : h_prod_w[16:10];
+
+    wire [18:0] l_prod_w = ({8'd0, l_clamp_r} << 7) + ({8'd0, l_clamp_r} << 1) + {8'd0, l_clamp_r};
+    wire [6:0]  l_q_w    = (l_prod_w[18:10] >= 9'd127) ? 7'd127 : l_prod_w[16:10];
+
+    reg [6:0] cur_tq_r;
+    reg [6:0] cur_hq_r;
+    reg [6:0] cur_lq_r;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            t_clamp_r <= 11'd0;
+            h_clamp_r <= 11'd0;
+            l_clamp_r <= 11'd0;
+            cur_tq_r  <= 7'd0;
+            cur_hq_r  <= 7'd0;
+            cur_lq_r  <= 7'd0;
+        end else begin
+            t_clamp_r <= t_clamped_w;
+            h_clamp_r <= h_clamped_w;
+            l_clamp_r <= l_clamped_w;
+            cur_tq_r  <= t_q_w;
+            cur_hq_r  <= h_q_w;
+            cur_lq_r  <= l_q_w;
+        end
+    end
 
     // ---------------- 拨码阈值红线量化高度查表（与 quant_* 完全一致）----------------
     // 温度上限 = 200 + SW[3:0]*20 (200..500 -> 偏移 300..600 -> q = round((off)*127/700))
@@ -154,6 +163,7 @@ module vga_history #(
     reg [6:0] wr_ptr;        // 指向下一个要写入的槽位（即最旧点位置）
     reg [7:0] frame_cnt;
     reg       primed;        // 0 = 正在上电预填 128 槽，1 = 正常运行
+    reg [1:0] pipe_warm;     // 等待 2 级量化流水线稳定后再开始预填
     reg [6:0] fill_ptr;
     reg       th_stat_init;
     reg       ls_stat_init;
@@ -166,6 +176,7 @@ module vga_history #(
             wr_ptr       <= 7'd0;
             frame_cnt    <= 8'd0;
             primed       <= 1'b0;
+            pipe_warm    <= 2'd0;
             fill_ptr     <= 7'd0;
             th_stat_init <= 1'b0;
             ls_stat_init <= 1'b0;
@@ -176,29 +187,34 @@ module vga_history #(
             l_min        <= 16'd0;
             l_max        <= 16'd0;
         end else if (!primed) begin
-            // 复位释放后 128 拍内把整个历史缓冲初始化为当前值（避免假跳变）
-            mem_t[fill_ptr] <= cur_tq;
-            mem_h[fill_ptr] <= cur_hq;
-            mem_l[fill_ptr] <= cur_lq;
-            if (fill_ptr == 7'd127) begin
-                primed <= 1'b1;
-                t_min  <= temp_x10;
-                t_max  <= temp_x10;
-                h_min  <= humi_x10;
-                h_max  <= humi_x10;
-                l_min  <= lux;
-                l_max  <= lux;
-                th_stat_init <= th_ok;
-                ls_stat_init <= ls_ok;
+            if (pipe_warm < 2'd2) begin
+                // 等待 2 拍让 cur_*_r 完成首次量化
+                pipe_warm <= pipe_warm + 2'd1;
             end else begin
-                fill_ptr <= fill_ptr + 7'd1;
+                // 复位释放后 128 拍内把整个历史缓冲初始化为当前值（避免假跳变）
+                mem_t[fill_ptr] <= cur_tq_r;
+                mem_h[fill_ptr] <= cur_hq_r;
+                mem_l[fill_ptr] <= cur_lq_r;
+                if (fill_ptr == 7'd127) begin
+                    primed <= 1'b1;
+                    t_min  <= temp_x10;
+                    t_max  <= temp_x10;
+                    h_min  <= humi_x10;
+                    h_max  <= humi_x10;
+                    l_min  <= lux;
+                    l_max  <= lux;
+                    th_stat_init <= th_ok;
+                    ls_stat_init <= ls_ok;
+                end else begin
+                    fill_ptr <= fill_ptr + 7'd1;
+                end
             end
         end else if (frame_start) begin
             if (frame_cnt + 8'd1 >= SAMPLE_FRAMES[7:0]) begin
                 frame_cnt <= 8'd0;
-                mem_t[wr_ptr] <= cur_tq;
-                mem_h[wr_ptr] <= cur_hq;
-                mem_l[wr_ptr] <= cur_lq;
+                mem_t[wr_ptr] <= cur_tq_r;
+                mem_h[wr_ptr] <= cur_hq_r;
+                mem_l[wr_ptr] <= cur_lq_r;
                 wr_ptr <= wr_ptr + 7'd1;
 
                 // 仅在对应传感器在线时更新极值

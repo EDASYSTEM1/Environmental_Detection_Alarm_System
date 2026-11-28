@@ -36,11 +36,16 @@ webtalk*
 fsm_encoding.os
 clockInfo.txt
 
-# ---- 仿真中间产物（Icarus）----
+# ---- 仿真中间产物（Icarus / Vivado xsim / VGA 帧导出）----
 work_iverilog/
+xsim.dir/
 *.vvp
 *.vcd
 *.fst
+xvlog.*
+xelab.*
+xsim.*
+*.ppm
 
 # ---- 波形工具生成的本地文件（只提交 docs/waveforms 里的成品 PNG）----
 tools/wave/*.vvp

@@ -172,7 +172,7 @@ module sys_top #(
 
     alarm_ctrl #(
         .CLK_HZ        (CLK_HZ),
-        .ACTIVE_BUZZER (0)              // 0 = 无源蜂鸣器(方波) / 1 = 有源(电平)
+        .ACTIVE_BUZZER (1)              // 0 = 无源蜂鸣器(方波) / 1 = 有源(电平)
     ) u_alarm_ctrl (
         .clk           (CLK100MHZ),
         .rst           (rst),

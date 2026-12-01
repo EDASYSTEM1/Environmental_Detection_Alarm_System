@@ -138,12 +138,12 @@ set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS
 ##  当普通数字 IO 用完全没问题（只要别同时启用 XADC 原语）。
 ##
 ##  本工程只用 1 根线：
-##      1 脚 = A14 (XA_N[1]) → BUZZ
+##      1 脚 = H4 (XA_N[1]) → BUZZ
 ##  2 脚 A13 (XA_P[1]) 留空；如果你们的模块信号不在 1 脚，
-##  把下面那行的 A14 换成对应引脚即可（2脚=A13, 3脚=A16, 4脚=A15,
+##  把下面那行的 H4 换成对应引脚即可（2脚=A13, 3脚=A16, 4脚=A15,
 ##  7脚=B17, 8脚=B16, 9脚=A18, 10脚=B18）。
 ## ============================================================================
-set_property -dict { PACKAGE_PIN A14   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
+set_property -dict { PACKAGE_PIN H4   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
 
 ## ============================================================================
 ##  板载 USB-UART —— 串口上报（115200 8N1）

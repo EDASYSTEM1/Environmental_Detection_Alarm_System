@@ -19,7 +19,7 @@
 module buzz_drv #(
     parameter integer CLK_HZ        = 100_000_000,
     parameter integer TONE_HZ       = 2000,
-    parameter integer ACTIVE_BUZZER = 0        // 0 = 无源蜂鸣器，1 = 有源蜂鸣器
+    parameter integer ACTIVE_BUZZER = 1        // 0 = 无源蜂鸣器，1 = 有源蜂鸣器
 ) (
     input  wire clk,
     input  wire rst,

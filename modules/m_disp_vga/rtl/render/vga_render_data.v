@@ -16,7 +16,8 @@ module vga_render_data (
     input  wire [9:0]  y,
     input  wire [1:0]  data_view,       // 0=ALL, 1=TEMP, 2=HUMI, 3=LUX
     input  wire        edit_mode,
-    input  wire [2:0]  edit_slot,       // 0..5
+    input  wire [2:0]  edit_slot,       // 0..5, 6=STEP
+    input  wire [2:0]  edit_step_idx,   // 0=10, 1=5, 2=1, 3=0.5, 4=0.1
     input  wire        sensor_fault,
     input  wire [5:0]  alarm_detail,    // {l_low, l_high, h_low, h_high, t_low, t_high}
     input  wire [5:0]  frame_cnt,
@@ -194,6 +195,9 @@ module vga_render_data (
     reg [11:0] ch_col;
     reg [1:0]  st_idx;
     reg        st_act;
+    reg        step_ed;
+    reg [2:0]  step_pill;
+    reg        step_pill_act;
 
     always @(*) begin
         bg_w           = c_page_bg;
@@ -220,28 +224,29 @@ module vga_render_data (
         ch_id  = 2'd0; cy = 10'd116; dy = 10'd0; dx = 11'd0; cpos = 6'd0;
         ch_hi  = 1'b0; ch_lo = 1'b0; ch_bad = 1'b0; ed_hi = 1'b0; ed_lo = 1'b0;
         ch_col = c_ch_temp; st_idx = 2'd0; st_act = 1'b0;
+        step_ed = 1'b0; step_pill = 3'd7; step_pill_act = 1'b0;
 
         // --------------------------------------------------------------------
-        // 1) 子视图选择条 + 编辑状态横幅 (y = 64..99)
+        // 1) 子视图选择条 (x=24..693) + 常驻 STEP 刻度卡 (x=708..919) + 编辑横幅 (x=932..1255)
         // --------------------------------------------------------------------
         if ((y >= 10'd64) && (y < 10'd100)) begin
-            if (((x >= 11'd24)  && (x < 11'd224)) ||
-                ((x >= 11'd236) && (x < 11'd436)) ||
-                ((x >= 11'd448) && (x < 11'd648)) ||
-                ((x >= 11'd660) && (x < 11'd860))) begin
-                if (x < 11'd224)      begin st_idx = 2'd0; dx = x - 11'd24;  end
-                else if (x < 11'd436) begin st_idx = 2'd1; dx = x - 11'd236; end
-                else if (x < 11'd648) begin st_idx = 2'd2; dx = x - 11'd448; end
-                else                  begin st_idx = 2'd3; dx = x - 11'd660; end
+            if (((x >= 11'd24)  && (x < 11'd184)) ||
+                ((x >= 11'd194) && (x < 11'd354)) ||
+                ((x >= 11'd364) && (x < 11'd524)) ||
+                ((x >= 11'd534) && (x < 11'd694))) begin
+                if (x < 11'd184)      begin st_idx = 2'd0; dx = x - 11'd24;  end
+                else if (x < 11'd354) begin st_idx = 2'd1; dx = x - 11'd194; end
+                else if (x < 11'd524) begin st_idx = 2'd2; dx = x - 11'd364; end
+                else                  begin st_idx = 2'd3; dx = x - 11'd534; end
                 st_act = (data_view == st_idx);
-                if ((dx == 11'd0) || (dx == 11'd199) || (y == 10'd64) || (y == 10'd99) ||
-                    (st_act && ((dx == 11'd1) || (dx == 11'd198) || (y == 10'd65) || (y == 10'd98)))) begin
+                if ((dx == 11'd0) || (dx == 11'd159) || (y == 10'd64) || (y == 10'd99) ||
+                    (st_act && ((dx == 11'd1) || (dx == 11'd158) || (y == 10'd65) || (y == 10'd98)))) begin
                     bg_w = st_act ? c_tab_act_border : c_card_border;
                 end else begin
                     bg_w = st_act ? c_subtab_act_bg : c_subtab_bg;
-                    if ((y >= 10'd76) && (y < 10'd88) && (dx >= 11'd52) && (dx < 11'd148)) begin
-                        cpos      = (dx - 11'd52) >> 3;
-                        fcol_w    = {1'b0, (dx[2:0] - 3'd4)};
+                    if ((y >= 10'd76) && (y < 10'd88) && (dx >= 11'd32) && (dx < 11'd128)) begin
+                        cpos      = (dx - 11'd32) >> 3;
+                        fcol_w    = {1'b0, dx[2:0]};
                         frow_w    = y - 10'd76;
                         txt_en_w  = 1'b1;
                         txt_rgb_w = st_act ? c_tab_act_txt : c_tab_txt;
@@ -270,27 +275,99 @@ module vga_render_data (
                         endcase
                     end
                 end
-            end else if ((x >= 11'd884) && (x < 11'd1256)) begin
-                dx = x - 11'd884;
-                if ((dx <= 11'd1) || (dx >= 11'd370) || (y <= 10'd65) || (y >= 10'd98)) begin
+            end else if ((x >= 11'd708) && (x < 11'd920)) begin
+                // 常驻 STEP 5 档刻度卡片 (宽 212 px: STEP: [10] [5] [1] [.5] [.1])
+                dx      = x - 11'd708;
+                step_ed = edit_mode && (edit_slot == 3'd6);
+                if ((dx == 11'd0) || (dx == 11'd211) || (y == 10'd64) || (y == 10'd99) ||
+                    (step_ed && ((dx == 11'd1) || (dx == 11'd210) || (y == 10'd65) || (y == 10'd98)))) begin
+                    bg_w = step_ed ? c_tab_edit_border : c_card_border;
+                end else begin
+                    bg_w = step_ed ? c_lim_edit_bg : c_subtab_bg;
+                    // 识别 5 个刻度胶囊区域
+                    if ((y >= 10'd69) && (y < 10'd95)) begin
+                        if      ((dx >= 11'd52)  && (dx < 11'd78))  step_pill = 3'd0; // 10
+                        else if ((dx >= 11'd81)  && (dx < 11'd103)) step_pill = 3'd1; // 5
+                        else if ((dx >= 11'd106) && (dx < 11'd128)) step_pill = 3'd2; // 1
+                        else if ((dx >= 11'd131) && (dx < 11'd163)) step_pill = 3'd3; // .5
+                        else if ((dx >= 11'd166) && (dx < 11'd198)) step_pill = 3'd4; // .1
+                        step_pill_act = (step_pill == edit_step_idx);
+                        if (step_pill_act)
+                            bg_w = step_ed ? c_tab_edit_border : c_subtab_act_bg;
+                    end
+                    // 聚焦 SLOT_STEP 时右侧绘制上下微调指示三角 (dx = 201..207)
+                    if (step_ed && (dx >= 11'd201) && (dx <= 11'd207)) begin
+                        if (((y == 10'd73) && (dx == 11'd204)) ||
+                            ((y == 10'd74) && (dx >= 11'd203) && (dx <= 11'd205)) ||
+                            ((y == 10'd75) && (dx >= 11'd202) && (dx <= 11'd206)) ||
+                            ((y == 10'd88) && (dx >= 11'd202) && (dx <= 11'd206)) ||
+                            ((y == 10'd89) && (dx >= 11'd203) && (dx <= 11'd205)) ||
+                            ((y == 10'd90) && (dx == 11'd204))) begin
+                            bg_w = c_tab_edit_border;
+                        end
+                    end
+                    // 文字层 (y = 76..87, 8x12 零模糊点阵)
+                    if ((y >= 10'd76) && (y < 10'd88)) begin
+                        frow_w = y - 10'd76;
+                        if ((dx >= 11'd8) && (dx < 11'd48)) begin // "STEP:"
+                            cpos      = (dx - 11'd8) >> 3;
+                            fcol_w    = {1'b0, dx[2:0]};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = step_ed ? c_lim_edit_txt : c_sub_txt;
+                            case (cpos[2:0])
+                                3'd0: ch_w="S"; 3'd1: ch_w="T"; 3'd2: ch_w="E";
+                                3'd3: ch_w="P"; 3'd4: ch_w=":"; default: ch_w=" ";
+                            endcase
+                        end else if ((dx >= 11'd57) && (dx < 11'd73)) begin // "10"
+                            fcol_w    = {1'b0, ((dx - 11'd57) & 3'd7)};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = (edit_step_idx == 3'd0) ? (step_ed ? c_card_bg : c_tab_act_txt) : c_dim_txt;
+                            ch_w      = (dx < 11'd65) ? "1" : "0";
+                        end else if ((dx >= 11'd88) && (dx < 11'd96)) begin // "5"
+                            fcol_w    = {1'b0, dx[2:0]};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = (edit_step_idx == 3'd1) ? (step_ed ? c_card_bg : c_tab_act_txt) : c_dim_txt;
+                            ch_w      = "5";
+                        end else if ((dx >= 11'd113) && (dx < 11'd121)) begin // "1"
+                            fcol_w    = {1'b0, ((dx - 11'd113) & 3'd7)};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = (edit_step_idx == 3'd2) ? (step_ed ? c_card_bg : c_tab_act_txt) : c_dim_txt;
+                            ch_w      = "1";
+                        end else if ((dx >= 11'd139) && (dx < 11'd155)) begin // ".5"
+                            fcol_w    = {1'b0, ((dx - 11'd139) & 3'd7)};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = (edit_step_idx == 3'd3) ? (step_ed ? c_card_bg : c_tab_act_txt) : c_dim_txt;
+                            ch_w      = (dx < 11'd147) ? "." : "5";
+                        end else if ((dx >= 11'd174) && (dx < 11'd190)) begin // ".1"
+                            fcol_w    = {1'b0, ((dx - 11'd174) & 3'd7)};
+                            txt_en_w  = 1'b1;
+                            txt_rgb_w = (edit_step_idx == 3'd4) ? (step_ed ? c_card_bg : c_tab_act_txt) : c_dim_txt;
+                            ch_w      = (dx < 11'd182) ? "." : "1";
+                        end
+                    end
+                end
+            end else if ((x >= 11'd932) && (x < 11'd1256)) begin
+                dx = x - 11'd932;
+                if ((dx <= 11'd1) || (dx >= 11'd322) || (y <= 10'd65) || (y >= 10'd98)) begin
                     bg_w = edit_mode ? c_tab_edit_border : c_card_border;
                 end else begin
                     bg_w = edit_mode ? c_edit_ban_act : c_edit_ban_bg;
-                    if ((y >= 10'd76) && (y < 10'd88) && (dx >= 11'd46) && (dx < 11'd326)) begin
-                        cpos      = (dx - 11'd46) >> 3;
-                        fcol_w    = {1'b0, ((dx - 11'd46) & 3'd7)};
+                    if ((y >= 10'd76) && (y < 10'd88) && (dx >= 11'd26) && (dx < 11'd298)) begin
+                        cpos      = (dx - 11'd26) >> 3;
+                        fcol_w    = {1'b0, ((dx - 11'd26) & 3'd7)};
                         frow_w    = y - 10'd76;
                         txt_en_w  = 1'b1;
                         txt_rgb_w = edit_mode ? c_hint_edit : c_hint_txt;
-                        if (edit_mode) begin // "EDIT: X_XXX (U/D ADJ L/R SLOT C OK)"
+                        if (edit_mode) begin // "EDIT: X_XXX (U/D ADJ L/R SLT C:OK)" or "EDIT: STEP  ..."
                             case (cpos)
                                 6'd0: ch_w="E"; 6'd1: ch_w="D"; 6'd2: ch_w="I"; 6'd3: ch_w="T";
                                 6'd4: ch_w=":"; 6'd5: ch_w=" ";
-                                6'd6: ch_w = (edit_slot < 3'd2) ? "T" : (edit_slot < 3'd4) ? "H" : "L";
-                                6'd7: ch_w="_";
-                                6'd8: ch_w="M";
-                                6'd9: ch_w = edit_slot[0] ? "I" : "A";
-                                6'd10: ch_w = edit_slot[0] ? "N" : "X";
+                                6'd6: ch_w = (edit_slot == 3'd6) ? "S" :
+                                             (edit_slot < 3'd2)  ? "T" : (edit_slot < 3'd4) ? "H" : "L";
+                                6'd7: ch_w = (edit_slot == 3'd6) ? "T" : "_";
+                                6'd8: ch_w = (edit_slot == 3'd6) ? "E" : "M";
+                                6'd9: ch_w = (edit_slot == 3'd6) ? "P" : (edit_slot[0] ? "I" : "A");
+                                6'd10: ch_w = (edit_slot == 3'd6) ? " " : (edit_slot[0] ? "N" : "X");
                                 6'd11: ch_w=" "; 6'd12: ch_w="("; 6'd13: ch_w="U"; 6'd14: ch_w="/";
                                 6'd15: ch_w="D"; 6'd16: ch_w=" "; 6'd17: ch_w="A"; 6'd18: ch_w="D";
                                 6'd19: ch_w="J"; 6'd20: ch_w=" "; 6'd21: ch_w="L"; 6'd22: ch_w="/";

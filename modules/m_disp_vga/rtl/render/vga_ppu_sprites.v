@@ -329,17 +329,52 @@ module vga_ppu_sprites (
         end
     endfunction
 
+    // 过热高频 2D 伪随机热颤抖表 (±2..±4 px，每 2 帧跳变 = 30 Hz 剧烈抖动)
+    function signed [3:0] heat_jit_x;
+        input [2:0] idx;
+        begin
+            case (idx)
+                3'd0:    heat_jit_x =  4'sd4;
+                3'd1:    heat_jit_x = -4'sd3;
+                3'd2:    heat_jit_x =  4'sd3;
+                3'd3:    heat_jit_x = -4'sd4;
+                3'd4:    heat_jit_x =  4'sd2;
+                3'd5:    heat_jit_x = -4'sd3;
+                3'd6:    heat_jit_x = -4'sd2;
+                default: heat_jit_x =  4'sd4;
+            endcase
+        end
+    endfunction
+
+    function signed [3:0] heat_jit_y;
+        input [2:0] idx;
+        begin
+            case (idx)
+                3'd0:    heat_jit_y = -4'sd3;
+                3'd1:    heat_jit_y =  4'sd4;
+                3'd2:    heat_jit_y =  4'sd3;
+                3'd3:    heat_jit_y = -4'sd2;
+                3'd4:    heat_jit_y = -4'sd4;
+                3'd5:    heat_jit_y =  4'sd2;
+                3'd6:    heat_jit_y =  4'sd4;
+                default: heat_jit_y = -4'sd3;
+            endcase
+        end
+    endfunction
+
     // ========================================================================
     // 2. 60 fps 帧首状态寄存器（每帧推进，零像素级乘除法）
     // ========================================================================
     reg [11:0] anim_frame;
 
-    // 光照平滑与 HTML 太阳弧线 / 温度驱动旋转 / 12 道光芒坐标 / BOX-02 阳光束
+    // 光照平滑与 HTML 太阳弧线 / 温度驱动旋转 / 12 道光芒坐标 / 血月中心 / BOX-02 阳光束
     reg        lux_seeded;
     reg [11:0] lux_smooth;
     reg [10:0] sun_x_r;
     reg [9:0]  sun_y_r;
     reg [5:0]  sun_r_r;
+    reg [10:0] moon_x_r;
+    reg [9:0]  moon_y_r;
     reg [11:0] sun_rot_acc;     // 0..3839 (= 60*64), 高 6 位为 0..59 (精确 6°/步)
     reg [10:0] ray_x [0:11];
     reg [9:0]  ray_y [0:11];
@@ -390,36 +425,42 @@ module vga_ppu_sprites (
     wire is_b2_ngt = bio_glow_r || (ddr_scene_id == 4'd7);
     wire is_windy  = fan_on || is_b1_wet;
 
-    // 温度连续驱动 HTML 太阳旋转角速度（低温慢转 ~17s/圈 -> 常温 ~7.5s/圈 -> 过热高速狂转 ~1~2s/圈）
-    wire signed [15:0] temp_exc_s = temp_x10 - 16'sd300;
+    // 温度与可调阈值 t_high_r 驱动太阳/血月旋转角速度（常温慢转 -> 过热立即跃升至 96..160 狂转）
+    wire signed [15:0] temp_over_s = (temp_x10 > 16'sd300) ? (temp_x10 - 16'sd300) : 16'sd0;
+    wire [6:0]         over_boost  = (temp_over_s >= 16'sd128) ? 7'd64 : {1'b0, temp_over_s[6:1]};
     wire [11:0] sun_rot_step =
-        (temp_x10 < 16'sd150) ? 12'd4  :
-        (temp_x10 < 16'sd220) ? 12'd8  :
-        (temp_x10 < 16'sd270) ? 12'd11 :
-        (temp_x10 < 16'sd300) ? 12'd20 :
-        (temp_x10 >= 16'sd420) ? 12'd64 :
-        (12'd32 + {6'd0, temp_exc_s[7:2]});
+        t_high_r              ? (12'd96 + {5'd0, over_boost}) :
+        (temp_x10 < 16'sd150) ? 12'd6  :
+        (temp_x10 < 16'sd220) ? 12'd10 : 12'd16;
     wire [12:0] sun_rot_sum  = {1'b0, sun_rot_acc} + {1'b0, sun_rot_step};
     wire [11:0] sun_rot_next = (sun_rot_sum >= 13'd3840) ? (sun_rot_sum - 13'd3840) : sun_rot_sum[11:0];
 
-    // HTML 太阳动态半径（随昼/昏/强光/过热实时变化，过热叠加 ±3px 脉动）
-    wire signed [2:0] sun_pulse_s3 = sin16_s3(anim_frame[5:2]);
+    // 高频热颤抖 + 4 Hz 剧烈脉动（过热时太阳半径扩至 +16 ±4 px，同步用于血月芒刺脉动）
+    wire signed [3:0] jit_x_w        = heat_jit_x(anim_frame[3:1]);
+    wire signed [3:0] jit_y_w        = heat_jit_y(anim_frame[3:1]);
+    wire signed [2:0] sun_pulse_s3   = sin16_s3(anim_frame[3:0]);
+    wire signed [3:0] sun_pulse_heat = {sun_pulse_s3[2], sun_pulse_s3} + {{2{sun_pulse_s3[2]}}, sun_pulse_s3[2:1]}; // -4..+4
     wire [5:0] sun_r_base = is_dusk_r ? 6'd23 : 6'd28;
-    wire [5:0] sun_r_heat = t_high_r ? (6'd12 + {{3{sun_pulse_s3[2]}}, sun_pulse_s3}) : 6'd0;
+    wire [5:0] sun_r_heat = t_high_r ? (6'd16 + {{2{sun_pulse_heat[3]}}, sun_pulse_heat}) : 6'd0;
     wire [5:0] sun_r_glr  = l_high_r ? 6'd10 : 6'd0;
     wire [5:0] sun_r_next = sun_r_base + sun_r_heat + sun_r_glr;
 
-    // 场消隐第 0 行 (y == 0, x = 0..11) 逐拍预计算 12 道旋转光芒坐标（活跃扫描期零乘法器）
+    // 场消隐第 0 行 (y == 0, x = 0..11) 逐拍预计算 12 道旋转光芒坐标（太阳与血月零乘法器互斥复用）
+    wire        moon_rays_en = !home_box_id && is_b1_ngt && t_high_r;
+    wire [10:0] ray_cx_w     = moon_rays_en ? moon_x_r : sun_x_r;
+    wire [9:0]  ray_cy_w     = moon_rays_en ? moon_y_r : sun_y_r;
     wire [3:0]        ray_k_w     = x[3:0];
     wire [6:0]        ray_ang_raw = {1'b0, sun_rot_acc[11:6]} + {1'b0, ray_k_w, 2'b00} + {3'd0, ray_k_w};
     wire [5:0]        ray_ang_w   = (ray_ang_raw >= 7'd60) ? (ray_ang_raw - 7'd60) : ray_ang_raw[5:0];
-    wire [6:0]        ray_rad_w   = {1'b0, sun_r_r} + 7'd18;
+    wire [6:0]        ray_rad_w   = moon_rays_en
+                                    ? (7'd34 + {{3{sun_pulse_heat[3]}}, sun_pulse_heat})
+                                    : ({1'b0, sun_r_r} + (t_high_r ? 7'd20 : 7'd18));
     wire signed [16:0] ray_mul_x  = $signed({1'b0, ray_rad_w}) * cos60_s9(ray_ang_w);
     wire signed [16:0] ray_mul_y  = $signed({1'b0, ray_rad_w}) * sin60_s9(ray_ang_w);
     wire signed [10:0] ray_off_x  = $signed({ray_mul_x[16], ray_mul_x[16:7]});
     wire signed [9:0]  ray_off_y  = $signed(ray_mul_y[16:7]);
-    wire signed [11:0] ray_sum_x  = $signed({1'b0, sun_x_r}) + $signed({ray_off_x[10], ray_off_x});
-    wire signed [10:0] ray_sum_y  = $signed({1'b0, sun_y_r}) + $signed({ray_off_y[9],  ray_off_y});
+    wire signed [11:0] ray_sum_x  = $signed({1'b0, ray_cx_w}) + $signed({ray_off_x[10], ray_off_x});
+    wire signed [10:0] ray_sum_y  = $signed({1'b0, ray_cy_w}) + $signed({ray_off_y[9],  ray_off_y});
     wire [10:0]        ray_calc_x = ray_sum_x[10:0];
     wire [9:0]         ray_calc_y = ray_sum_y[9:0];
 
@@ -509,6 +550,8 @@ module vga_ppu_sprites (
             sun_x_r             <= 11'd680;
             sun_y_r             <= 10'd168;
             sun_r_r             <= 6'd28;
+            moon_x_r            <= 11'd996;
+            moon_y_r            <= 10'd178;
             sun_rot_acc         <= 12'd0;
             ray_x[0]  <= 11'd726; ray_y[0]  <= 10'd168;
             ray_x[1]  <= 11'd720; ray_y[1]  <= 10'd191;
@@ -577,9 +620,11 @@ module vga_ppu_sprites (
             anim_frame          <= anim_frame + 12'd1;
             lux_seeded          <= 1'b1;
             lux_smooth          <= lux_next;
-            sun_x_r             <= sun_x_next;
-            sun_y_r             <= sun_y_next;
+            sun_x_r             <= sun_x_next + (t_high_r ? {{7{jit_x_w[3]}}, jit_x_w} : 11'd0);
+            sun_y_r             <= sun_y_next + (t_high_r ? {{6{jit_y_w[3]}}, jit_y_w} : 10'd0);
             sun_r_r             <= sun_r_next;
+            moon_x_r            <= 11'd996 + (t_high_r ? {{7{jit_x_w[3]}}, jit_x_w} : 11'd0);
+            moon_y_r            <= 10'd178 + (t_high_r ? {{6{jit_y_w[3]}}, jit_y_w} : 10'd0);
             sun_rot_acc         <= sun_rot_next;
             b2_beam_cx_r        <= 11'd450 + {3'd0, sun_t_w, 2'b00} + {4'd0, sun_t_w, 1'b0};
             b2_beam_hi_r        <= (lux_smooth >= 12'd450);
@@ -709,7 +754,7 @@ module vga_ppu_sprites (
     // ========================================================================
     // 3. 60 fps 扫描线水波纹折射偏移（x == 0 寄存，零组合路径进 ddr2_frame_hub）
     // ========================================================================
-    wire [3:0] rip_ph_w = y[5:2] + (is_windy ? anim_frame[4:1] : anim_frame[5:2]);
+    wire [3:0] rip_ph_w = y[5:2] + ((is_windy || t_high_r) ? anim_frame[4:1] : anim_frame[5:2]);
     wire signed [2:0] rip_raw_w = sin16_s3(rip_ph_w);
     wire ripple_en_line = ddr_art_active && !home_box_id && !is_b1_cld && !is_b1_dry &&
                           (y >= ddr_sea_y_r) && (y < g_bot_r);
@@ -965,34 +1010,39 @@ module vga_ppu_sprites (
     wire       bayer_qtr       = (!x[0]) && (!y[0]);
 
     // ------------------------------------------------------------------------
-    // Stage 0 独立程序化天体通道（HTML 旋转太阳 + 独立弯月 + 暗夜星空，彻底脱离 Port A）
+    // Stage 0 独立程序化天体通道（HTML 旋转太阳 + 独立血月/弯月 + 暗夜星空，彻底脱离 Port A）
     // ------------------------------------------------------------------------
-    wire [10:0] sun_dx_w = (x >= sun_x_r) ? (x - sun_x_r) : (sun_x_r - x);
-    wire [9:0]  sun_dy_w = (y >= sun_y_r) ? (y - sun_y_r) : (sun_y_r - y);
-    wire        sun_in_w = in_glass_w && sun_ok && (sun_dx_w <= 11'd88) && (sun_dy_w <= 10'd88);
-    wire        sun_ray_hit_w = sun_in_w && (
-        ((x + 11'd3 >= ray_x[0])  && (x <= ray_x[0]  + 11'd3) && (y + 10'd3 >= ray_y[0])  && (y <= ray_y[0]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[1])  && (x <= ray_x[1]  + 11'd3) && (y + 10'd3 >= ray_y[1])  && (y <= ray_y[1]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[2])  && (x <= ray_x[2]  + 11'd3) && (y + 10'd3 >= ray_y[2])  && (y <= ray_y[2]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[3])  && (x <= ray_x[3]  + 11'd3) && (y + 10'd3 >= ray_y[3])  && (y <= ray_y[3]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[4])  && (x <= ray_x[4]  + 11'd3) && (y + 10'd3 >= ray_y[4])  && (y <= ray_y[4]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[5])  && (x <= ray_x[5]  + 11'd3) && (y + 10'd3 >= ray_y[5])  && (y <= ray_y[5]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[6])  && (x <= ray_x[6]  + 11'd3) && (y + 10'd3 >= ray_y[6])  && (y <= ray_y[6]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[7])  && (x <= ray_x[7]  + 11'd3) && (y + 10'd3 >= ray_y[7])  && (y <= ray_y[7]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[8])  && (x <= ray_x[8]  + 11'd3) && (y + 10'd3 >= ray_y[8])  && (y <= ray_y[8]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[9])  && (x <= ray_x[9]  + 11'd3) && (y + 10'd3 >= ray_y[9])  && (y <= ray_y[9]  + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[10]) && (x <= ray_x[10] + 11'd3) && (y + 10'd3 >= ray_y[10]) && (y <= ray_y[10] + 10'd3)) ||
-        ((x + 11'd3 >= ray_x[11]) && (x <= ray_x[11] + 11'd3) && (y + 10'd3 >= ray_y[11]) && (y <= ray_y[11] + 10'd3))
-    );
+    wire [10:0] sun_dx_w   = (x >= sun_x_r) ? (x - sun_x_r) : (sun_x_r - x);
+    wire [9:0]  sun_dy_w   = (y >= sun_y_r) ? (y - sun_y_r) : (sun_y_r - y);
+    wire        sun_in_w   = in_glass_w && sun_ok && (sun_dx_w <= 11'd112) && (sun_dy_w <= 10'd112);
 
-    // 独立弯月中心 (996, 178)，外半径 24，右上挖切圆心 (1006, 170) 半径 20
-    wire signed [11:0] mdx_full = $signed({1'b0, x}) - 12'sd996;
-    wire signed [10:0] mdy_full = $signed({1'b0, y}) - 11'sd178;
+    // 独立弯月中心 (moon_x_r, moon_y_r)，过热时叠加抖动与 12 道旋转血月芒刺，包围盒放宽至 ±56
+    wire signed [11:0] mdx_full = $signed({1'b0, x}) - $signed({1'b0, moon_x_r});
+    wire signed [10:0] mdy_full = $signed({1'b0, y}) - $signed({1'b0, moon_y_r});
     wire               moon_in_w = in_glass_w && moon_ok &&
-                                   (mdx_full >= -12'sd32) && (mdx_full <= 12'sd32) &&
-                                   (mdy_full >= -11'sd32) && (mdy_full <= 11'sd32);
-    wire signed [6:0]  moon_dx_w = mdx_full[6:0];
-    wire signed [6:0]  moon_dy_w = mdy_full[6:0];
+                                   (mdx_full >= -12'sd56) && (mdx_full <= 12'sd56) &&
+                                   (mdy_full >= -11'sd56) && (mdy_full <= 11'sd56);
+    wire signed [7:0]  moon_dx_w = mdx_full[7:0];
+    wire signed [7:0]  moon_dy_w = mdy_full[7:0];
+
+    // 12 道旋转芒刺命中判定（过热时芒刺块由 ±3 px 扩至 ±5 px，太阳与血月共用）
+    wire [10:0] ray_half_x    = t_high_r ? 11'd5 : 11'd3;
+    wire [9:0]  ray_half_y    = t_high_r ? 10'd5 : 10'd3;
+    wire        cel_ray_in_w  = sun_in_w || (moon_in_w && t_high_r);
+    wire        sun_ray_hit_w = cel_ray_in_w && (
+        ((x + ray_half_x >= ray_x[0])  && (x <= ray_x[0]  + ray_half_x) && (y + ray_half_y >= ray_y[0])  && (y <= ray_y[0]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[1])  && (x <= ray_x[1]  + ray_half_x) && (y + ray_half_y >= ray_y[1])  && (y <= ray_y[1]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[2])  && (x <= ray_x[2]  + ray_half_x) && (y + ray_half_y >= ray_y[2])  && (y <= ray_y[2]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[3])  && (x <= ray_x[3]  + ray_half_x) && (y + ray_half_y >= ray_y[3])  && (y <= ray_y[3]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[4])  && (x <= ray_x[4]  + ray_half_x) && (y + ray_half_y >= ray_y[4])  && (y <= ray_y[4]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[5])  && (x <= ray_x[5]  + ray_half_x) && (y + ray_half_y >= ray_y[5])  && (y <= ray_y[5]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[6])  && (x <= ray_x[6]  + ray_half_x) && (y + ray_half_y >= ray_y[6])  && (y <= ray_y[6]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[7])  && (x <= ray_x[7]  + ray_half_x) && (y + ray_half_y >= ray_y[7])  && (y <= ray_y[7]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[8])  && (x <= ray_x[8]  + ray_half_x) && (y + ray_half_y >= ray_y[8])  && (y <= ray_y[8]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[9])  && (x <= ray_x[9]  + ray_half_x) && (y + ray_half_y >= ray_y[9])  && (y <= ray_y[9]  + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[10]) && (x <= ray_x[10] + ray_half_x) && (y + ray_half_y >= ray_y[10]) && (y <= ray_y[10] + ray_half_y)) ||
+        ((x + ray_half_x >= ray_x[11]) && (x <= ray_x[11] + ray_half_x) && (y + ray_half_y >= ray_y[11]) && (y <= ray_y[11] + ray_half_y))
+    );
 
     // 暗夜星空（覆盖非 B1_NGT 槽位如干+黑、冷+黑、热+黑、干冷+黑）
     wire [7:0] star_h_w      = hash8(x[9:4], y[8:3]);
@@ -1010,7 +1060,7 @@ module vga_ppu_sprites (
         need_b1_ngt_dim                                                               ? ((y < island_top_r + 10'd16) ? 3'd1 : 3'd2) :
         need_b2_ngt_dim                                                               ? 3'd3 :
         (any_cold && any_rain)                                                        ? 3'd5 :
-        (t_high_r && any_rain)                                                        ? 3'd6 :
+        (t_high_r && (any_rain || home_box_id))                                       ? 3'd6 :
         (is_dusk_r && !is_night_r && !any_rain && (ddr_scene_id != 4'd1) && (ddr_scene_id != 4'd7)) ? 3'd4 :
         (l_high_r && !is_night_r && !any_rain && !home_box_id && (y < island_top_r))  ? 3'd7 : 3'd0;
 
@@ -1082,16 +1132,33 @@ module vga_ppu_sprites (
                 end
             end
 
-            // BOX-01 随太阳 sun_x_r 或独立弯月 (996) 实时联动的海面波光倒影
-            if ((sun_ok || moon_ok) && !is_b1_dry && (y >= ddr_sea_y_r + 10'd4) && (y < ddr_sea_y_r + 10'd76)) begin
+            // BOX-01 随太阳 sun_x_r 或血月/弯月 moon_x_r 实时联动的海面波光倒影（过热熔岩红橙 + 增宽）
+            if ((sun_ok || moon_ok) && !is_b1_dry && (y >= ddr_sea_y_r + 10'd4) && (y < ddr_sea_y_r + 10'd84)) begin
                 ref_dy = y - (ddr_sea_y_r + 10'd4);
-                ref_cx = (moon_ok ? 11'd996 : sun_x_r) + {{7{ripple_dx[2]}}, ripple_dx, 1'b0};
+                ref_cx = (moon_ok ? moon_x_r : sun_x_r) + {{7{ripple_dx[2]}}, ripple_dx, 1'b0};
                 ref_dx = (x >= ref_cx) ? (x - ref_cx) : (ref_cx - x);
-                if ((ref_dy[1:0] < 2'd3) && (ref_dx + {4'd0, ref_dy[6:2]} < 11'd28)) begin
+                if ((ref_dy[1:0] < 2'd3) && (ref_dx + {4'd0, ref_dy[6:2]} < (t_high_r ? 11'd36 : 11'd28))) begin
                     tint_en_w    = 1'b1;
-                    tint_rgb_w   = moon_ok  ? (t_high_r ? 12'hFA6 : 12'hFE9) :
-                                   t_high_r ? 12'hFA4 : (l_high_r ? 12'hFFF : 12'hFE8);
-                    tint_alpha_w = (ref_dy < 10'd24 && ref_dx < 11'd14) ? 2'd1 : 2'd0;
+                    tint_rgb_w   = t_high_r ? 12'hF41 :
+                                   moon_ok  ? 12'hFE9 : (l_high_r ? 12'hFFF : 12'hFE8);
+                    tint_alpha_w = (ref_dy < 10'd28 && ref_dx < (t_high_r ? 11'd18 : 11'd14)) ? 2'd1 : 2'd0;
+                end
+            end
+
+            // BOX-02 过热顶棚红警呼吸光幕（无天体玻璃舱补强过热压迫感）
+            if (home_box_id && t_high_r && (gy_off < 10'd220) && (x >= 11'd116) && (x < 11'd1164)) begin
+                if (gy_off < 10'd76) begin
+                    tint_en_w    = 1'b1;
+                    tint_rgb_w   = 12'hF20;
+                    tint_alpha_w = anim_frame[4] ? 2'd1 : 2'd0;
+                end else if ((gy_off < 10'd148) && (anim_frame[4] ? ({y[0], x[0]} != 2'b11) : bayer_half)) begin
+                    tint_en_w    = 1'b1;
+                    tint_rgb_w   = 12'hE20;
+                    tint_alpha_w = 2'd0;
+                end else if (bayer_qtr) begin
+                    tint_en_w    = 1'b1;
+                    tint_rgb_w   = 12'hC10;
+                    tint_alpha_w = 2'd0;
                 end
             end
 
@@ -1100,6 +1167,20 @@ module vga_ppu_sprites (
                 tint_en_w    = 1'b1;
                 tint_rgb_w   = t_low_r ? 12'h8DF : (is_night_r ? 12'h147 : 12'h18C);
                 tint_alpha_w = (y >= g_bot_r - 10'd120) ? 2'd1 : 2'd0;
+            end
+
+            // 双箱通用：四边红温呼吸暗角（t_high_r == 1 时四边叠加随 anim_frame 脉动的红橙警示光晕）
+            if (t_high_r) begin
+                if ((x < 11'd96) || (x >= 11'd1184) || (y < 10'd126) || (y >= g_bot_r - 10'd18)) begin
+                    tint_en_w    = 1'b1;
+                    tint_rgb_w   = 12'hF20;
+                    tint_alpha_w = anim_frame[4] ? 2'd1 : 2'd0;
+                end else if (((x < 11'd112) || (x >= 11'd1168) || (y < 10'd142) || (y >= g_bot_r - 10'd32)) &&
+                             (anim_frame[4] || bayer_half)) begin
+                    tint_en_w    = 1'b1;
+                    tint_rgb_w   = 12'hE10;
+                    tint_alpha_w = 2'd0;
+                end
             end
 
             // 暴雨全屏闪电微闪
@@ -1148,8 +1229,8 @@ module vga_ppu_sprites (
     // ------------------------------------------------------------------------
     // Stage 0B：FX 四组完全并行求值（消除 12 级串行 !fx_en_w 链，将深度从 21 压至 ~9）
     // ------------------------------------------------------------------------
-    // (1) 海面波浪 / 湿冷高水位结冰层 / BOX-02 过湿漫岸动态水线
-    wire signed [2:0] wave_dy_w = sin16_s3(x[6:3] + anim_frame[5:2]);
+    // (1) 海面波浪 / 湿冷高水位结冰层 / BOX-02 过湿漫岸动态水线（过热波纹加速）
+    wire signed [2:0] wave_dy_w = sin16_s3(x[6:3] + (t_high_r ? anim_frame[4:1] : anim_frame[5:2]));
     wire [9:0]        wave_y_w  = ddr_sea_y_r + {{7{wave_dy_w[2]}}, wave_dy_w};
     wire [9:0]        b2_wly_w  = (g_bot_r - 10'd156) + (t_low_r ? 10'd0 : {{7{wave_dy_w[2]}}, wave_dy_w});
     wire              b1_sea_wave = (!home_box_id) && (!is_b1_cld) && (!is_b1_dry) &&
@@ -1342,6 +1423,26 @@ module vga_ppu_sprites (
     // 双箱共用连续大雪（湿冷时与暴雨共存成雨夹雪，不再被抑制）
     wire        fx_sn_act     = any_cold && fx_sn_en;
 
+    // (5) 双箱共用过热上升炽热火星 & 白热蒸汽（全屏列哈希无回弹 + 正弦扭动，与底部 Doom 火焰呼应）
+    wire signed [2:0] em_sw0   = sin16_s3(y[6:3] + anim_frame[5:2]);
+    wire [10:0]       ex0_w    = x + {{8{em_sw0[2]}}, em_sw0};
+    wire [7:0]        eh0_w    = hash8(ex0_w[10:5], 6'd53);
+    wire [6:0]        ery0_w   = y[6:0] + {1'b0, eh0_w[5:0]} + {anim_frame[5:0], 1'b0}; // 2 px/帧 向上升腾
+    wire [4:0]        edx0_w   = (ex0_w[4:0] >= eh0_w[4:0]) ? (ex0_w[4:0] - eh0_w[4:0]) : (eh0_w[4:0] - ex0_w[4:0]);
+    wire              em0_core = (eh0_w[7:6] != 2'd0) && (edx0_w == 5'd0) && (ery0_w == 7'd1);
+    wire              em0_glow = (eh0_w[7:6] != 2'd0) && (edx0_w <= 5'd1) && (ery0_w <= 7'd3);
+
+    wire [10:0]       ex1_w    = x + 11'd13 - {{8{em_sw0[2]}}, em_sw0};
+    wire [7:0]        eh1_w    = hash8(ex1_w[10:5], 6'd61);
+    wire [6:0]        ery1_w   = y[6:0] + {1'b0, eh1_w[5:0]} + anim_frame[6:0]; // 1 px/帧 上升白热蒸汽丝
+    wire              em1_en   = (eh1_w[7:6] == 2'd0) && (ex1_w[4:0] == eh1_w[4:0]) && (ery1_w < 7'd5);
+
+    wire              fx_heat_en    = t_high_r && (em0_glow | em1_en);
+    wire [11:0]       fx_heat_rgb   = em0_core ? 12'hFFD :
+                                      em0_glow ? 12'hF71 :
+                                      (ery1_w < 7'd2) ? 12'hFFA : 12'hF94;
+    wire [1:0]        fx_heat_alpha = em0_core ? 2'd3 : em0_glow ? 2'd2 : 2'd1;
+
     wire        fx_hw_en      = fx_hum_en | fx_wave_en;
     wire [11:0] fx_hw_rgb     = fx_hum_en ? fx_hum_rgb   : fx_wave_rgb;
     wire [1:0]  fx_hw_alpha   = fx_hum_en ? fx_hum_alpha : fx_wave_alpha;
@@ -1374,9 +1475,9 @@ module vga_ppu_sprites (
     reg [9:0]  w0_yc_s1, w1_yc_s1, w2_yc_s1, w3_yc_s1, w4_yc_s1;
     reg [7:0]  w0_pos_s1, w1_pos_s1, w2_pos_s1, w3_pos_s1, w4_pos_s1;
 
-    reg        fx_rnb2_en_s1, fx_sn_en_s1, fx_hw_en_s1;
-    reg [11:0] fx_rnb2_rgb_s1, fx_sn_rgb_s1, fx_hw_rgb_s1;
-    reg [1:0]  fx_rnb2_alp_s1, fx_sn_alp_s1, fx_hw_alp_s1;
+    reg        fx_rnb2_en_s1, fx_sn_en_s1, fx_heat_en_s1, fx_hw_en_s1;
+    reg [11:0] fx_rnb2_rgb_s1, fx_sn_rgb_s1, fx_heat_rgb_s1, fx_hw_rgb_s1;
+    reg [1:0]  fx_rnb2_alp_s1, fx_sn_alp_s1, fx_heat_alp_s1, fx_hw_alp_s1;
 
     reg        fx_en_s2;
     reg [11:0] fx_rgb_s2;
@@ -1386,7 +1487,7 @@ module vga_ppu_sprites (
     reg        sun_in_s1, sun_ray_hit_s1;
     reg [6:0]  sun_dx_s1, sun_dy_s1;
     reg        moon_in_s1;
-    reg signed [6:0] moon_dx_s1, moon_dy_s1;
+    reg signed [7:0] moon_dx_s1, moon_dy_s1;
     reg        star_hit_s1, star_bright_s1;
     reg [2:0]  grade_mode_s1, grade_mode_s2;
 
@@ -1396,22 +1497,24 @@ module vga_ppu_sprites (
 
     reg [1:0]  xy_lsb_s1, xy_lsb_s2;
 
-    // Stage 1 组合：HTML 旋转太阳 / 独立弯月 / 暗夜星空求值（零 Stage 2 深度开销）
+    // Stage 1 组合：HTML 旋转红温太阳 / 血月狂转芒刺 / 暗夜星空求值（零 Stage 2 深度开销）
     wire [6:0] sun_maxd_s1 = (sun_dx_s1 >= sun_dy_s1) ? sun_dx_s1 : sun_dy_s1;
     wire [6:0] sun_r_ext   = {1'b0, sun_r_r};
-    wire [6:0] sun_rim_r   = sun_r_ext + 7'd6;
-    wire [6:0] sun_aura_r  = sun_r_ext + 7'd24;
+    wire [6:0] sun_core_r  = (sun_r_ext > 7'd10) ? (sun_r_ext - 7'd10) : 7'd4;
+    wire [6:0] sun_rim_r   = sun_r_ext + (t_high_r ? 7'd8 : 7'd6);
+    wire [6:0] sun_aura_r  = sun_r_ext + (t_high_r ? 7'd32 : 7'd24);
+    wire       heat_flk    = anim_frame[2];
 
-    wire signed [7:0] m_cx_s1 = $signed(moon_dx_s1) - 8'sd10;
-    wire signed [7:0] m_cy_s1 = $signed(moon_dy_s1) + 8'sd8;
-    wire [11:0] m_r2_s1       = ($signed(moon_dx_s1) * $signed(moon_dx_s1)) +
+    wire signed [8:0] m_cx_s1 = $signed({moon_dx_s1[7], moon_dx_s1}) - 9'sd10;
+    wire signed [8:0] m_cy_s1 = $signed({moon_dy_s1[7], moon_dy_s1}) + 9'sd8;
+    wire [13:0] m_r2_s1       = ($signed(moon_dx_s1) * $signed(moon_dx_s1)) +
                                 ($signed(moon_dy_s1) * $signed(moon_dy_s1));
-    wire [13:0] m_cut2_s1     = (m_cx_s1 * m_cx_s1) + (m_cy_s1 * m_cy_s1);
-    wire        m_body_s1     = moon_in_s1 && (m_r2_s1 <= 12'd576) && (m_cut2_s1 > 14'd400);
+    wire [14:0] m_cut2_s1     = (m_cx_s1 * m_cx_s1) + (m_cy_s1 * m_cy_s1);
+    wire        m_body_s1     = moon_in_s1 && (m_r2_s1 <= 14'd576) && (m_cut2_s1 > 15'd400);
     wire        m_crater_s1   = m_body_s1 && (
-                                ((moon_dx_s1 >= -7'sd16) && (moon_dx_s1 <= -7'sd10) && (moon_dy_s1 >= -7'sd6) && (moon_dy_s1 <= 7'sd0)) ||
-                                ((moon_dx_s1 >= -7'sd6)  && (moon_dx_s1 <= -7'sd1)  && (moon_dy_s1 >= 7'sd7)  && (moon_dy_s1 <= 7'sd12)));
-    wire        m_halo_s1     = moon_in_s1 && (m_r2_s1 <= 12'd1024) && !m_body_s1 && (m_cut2_s1 > 14'd324);
+                                ((moon_dx_s1 >= -8'sd16) && (moon_dx_s1 <= -8'sd10) && (moon_dy_s1 >= -8'sd6) && (moon_dy_s1 <= 8'sd0)) ||
+                                ((moon_dx_s1 >= -8'sd6)  && (moon_dx_s1 <= -8'sd1)  && (moon_dy_s1 >= 8'sd7)  && (moon_dy_s1 <= 8'sd12)));
+    wire        m_halo_s1     = moon_in_s1 && (m_r2_s1 <= (t_high_r ? 14'd1444 : 14'd1024)) && !m_body_s1 && (m_cut2_s1 > 15'd324);
 
     reg        cel_s1_en;
     reg [11:0] cel_s1_rgb;
@@ -1423,30 +1526,58 @@ module vga_ppu_sprites (
         cel_s1_alp = 2'd3;
         if (m_body_s1) begin
             cel_s1_en  = 1'b1;
-            cel_s1_rgb = t_high_r ? (m_crater_s1 ? 12'hC52 : 12'hFA6)
+            cel_s1_rgb = t_high_r ? (m_crater_s1 ? 12'h900 : (heat_flk ? 12'hF41 : 12'hF21))
                                   : (m_crater_s1 ? 12'hDB6 : 12'hFE9);
+            cel_s1_alp = 2'd3;
+        end else if (moon_in_s1 && t_high_r && sun_ray_hit_s1) begin
+            cel_s1_en  = 1'b1;
+            cel_s1_rgb = heat_flk ? 12'hF71 : 12'hF30;
             cel_s1_alp = 2'd3;
         end else if (m_halo_s1) begin
             cel_s1_en  = 1'b1;
-            cel_s1_rgb = t_high_r ? 12'hF62 : 12'h9AD;
-            cel_s1_alp = 2'd0;
+            cel_s1_rgb = t_high_r ? 12'hE20 : 12'h9AD;
+            cel_s1_alp = t_high_r ? 2'd1 : 2'd0;
         end else if (sun_in_s1) begin
-            if (sun_maxd_s1 <= sun_r_ext) begin
-                cel_s1_en  = 1'b1;
-                cel_s1_rgb = l_high_r ? 12'hFFF : (is_dusk_r ? 12'hFA4 : (t_low_r ? 12'hFFE : 12'hFD4));
-                cel_s1_alp = 2'd3;
-            end else if (sun_maxd_s1 <= sun_rim_r) begin
-                cel_s1_en  = 1'b1;
-                cel_s1_rgb = t_high_r ? 12'hF30 : (is_dusk_r ? 12'hE61 : 12'hFA0);
-                cel_s1_alp = 2'd3;
-            end else if (sun_ray_hit_s1) begin
-                cel_s1_en  = 1'b1;
-                cel_s1_rgb = l_high_r ? 12'hFFF : (t_high_r ? 12'hFD4 : 12'hFE7);
-                cel_s1_alp = 2'd3;
-            end else if ((l_high_r || t_high_r) && (sun_maxd_s1 <= sun_aura_r)) begin
-                cel_s1_en  = 1'b1;
-                cel_s1_rgb = l_high_r ? 12'hFFA : 12'hF62;
-                cel_s1_alp = 2'd0;
+            if (t_high_r) begin
+                if (sun_maxd_s1 <= sun_core_r) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = l_high_r ? 12'hFDC : (heat_flk ? 12'hFA4 : 12'hF83);
+                    cel_s1_alp = 2'd3;
+                end else if (sun_maxd_s1 <= sun_r_ext) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = heat_flk ? 12'hF31 : 12'hF20;
+                    cel_s1_alp = 2'd3;
+                end else if (sun_maxd_s1 <= sun_rim_r) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = heat_flk ? 12'hE10 : 12'hC10;
+                    cel_s1_alp = 2'd3;
+                end else if (sun_ray_hit_s1) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = heat_flk ? 12'hF92 : 12'hF51;
+                    cel_s1_alp = 2'd3;
+                end else if (sun_maxd_s1 <= sun_aura_r) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = 12'hF30;
+                    cel_s1_alp = 2'd1;
+                end
+            end else begin
+                if (sun_maxd_s1 <= sun_r_ext) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = l_high_r ? 12'hFFF : (is_dusk_r ? 12'hFA4 : (t_low_r ? 12'hFFE : 12'hFD4));
+                    cel_s1_alp = 2'd3;
+                end else if (sun_maxd_s1 <= sun_rim_r) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = is_dusk_r ? 12'hE61 : 12'hFA0;
+                    cel_s1_alp = 2'd3;
+                end else if (sun_ray_hit_s1) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = l_high_r ? 12'hFFF : 12'hFE7;
+                    cel_s1_alp = 2'd3;
+                end else if (l_high_r && (sun_maxd_s1 <= sun_aura_r)) begin
+                    cel_s1_en  = 1'b1;
+                    cel_s1_rgb = 12'hFFA;
+                    cel_s1_alp = 2'd0;
+                end
             end
         end else if (star_hit_s1) begin
             cel_s1_en  = 1'b1;
@@ -1527,12 +1658,14 @@ module vga_ppu_sprites (
     wire [11:0] fx_wf_s1_rgb = wf0_s1_en ? wf0_s1_rgb : wf1_s1_en ? wf1_s1_rgb : wf2_s1_en ? wf2_s1_rgb : wf3_s1_en ? wf3_s1_rgb : wf4_s1_rgb;
     wire [1:0]  fx_wf_s1_alp = wf0_s1_en ? wf0_s1_alp : wf1_s1_en ? wf1_s1_alp : wf2_s1_en ? wf2_s1_alp : wf3_s1_en ? wf3_s1_alp : wf4_s1_alp;
 
-    wire        fx_s1_merge_en  = in_glass_s1 && (fx_rnb2_en_s1 | fx_sn_en_s1 | fx_wf_s1_en | fx_hw_en_s1);
+    wire        fx_s1_merge_en  = in_glass_s1 && (fx_rnb2_en_s1 | fx_sn_en_s1 | fx_heat_en_s1 | fx_wf_s1_en | fx_hw_en_s1);
     wire [11:0] fx_s1_merge_rgb = fx_rnb2_en_s1 ? fx_rnb2_rgb_s1 :
                                   fx_sn_en_s1   ? fx_sn_rgb_s1   :
+                                  fx_heat_en_s1 ? fx_heat_rgb_s1 :
                                   fx_wf_s1_en   ? fx_wf_s1_rgb   : fx_hw_rgb_s1;
     wire [1:0]  fx_s1_merge_alp = fx_rnb2_en_s1 ? fx_rnb2_alp_s1 :
                                   fx_sn_en_s1   ? fx_sn_alp_s1   :
+                                  fx_heat_en_s1 ? fx_heat_alp_s1 :
                                   fx_wf_s1_en   ? fx_wf_s1_alp   : fx_hw_alp_s1;
 
     always @(posedge pix_clk) begin
@@ -1557,11 +1690,12 @@ module vga_ppu_sprites (
             w0_pos_s1      <= 8'd0;  w1_pos_s1      <= 8'd0; w2_pos_s1 <= 8'd0; w3_pos_s1 <= 8'd0; w4_pos_s1 <= 8'd0;
             fx_rnb2_en_s1  <= 1'b0;  fx_rnb2_rgb_s1 <= 12'h0; fx_rnb2_alp_s1 <= 2'd0;
             fx_sn_en_s1    <= 1'b0;  fx_sn_rgb_s1   <= 12'h0; fx_sn_alp_s1   <= 2'd0;
+            fx_heat_en_s1  <= 1'b0;  fx_heat_rgb_s1 <= 12'h0; fx_heat_alp_s1 <= 2'd0;
             fx_hw_en_s1    <= 1'b0;  fx_hw_rgb_s1   <= 12'h0; fx_hw_alp_s1   <= 2'd0;
             fx_en_s2       <= 1'b0;  fx_rgb_s2      <= 12'h0; fx_alpha_s2    <= 2'd0;
             sun_in_s1      <= 1'b0;  sun_ray_hit_s1 <= 1'b0;
             sun_dx_s1      <= 7'd0;  sun_dy_s1      <= 7'd0;
-            moon_in_s1     <= 1'b0;  moon_dx_s1     <= 7'sd0; moon_dy_s1     <= 7'sd0;
+            moon_in_s1     <= 1'b0;  moon_dx_s1     <= 8'sd0; moon_dy_s1     <= 8'sd0;
             star_hit_s1    <= 1'b0;  star_bright_s1 <= 1'b0;
             grade_mode_s1  <= 3'd0;  grade_mode_s2  <= 3'd0;
             cel_en_s2      <= 1'b0;  cel_rgb_s2     <= 12'h0; cel_alpha_s2   <= 2'd0;
@@ -1589,6 +1723,7 @@ module vga_ppu_sprites (
             w0_pos_s1      <= w0_pos_w; w1_pos_s1 <= w1_pos_w; w2_pos_s1 <= w2_pos_w; w3_pos_s1 <= w3_pos_w; w4_pos_s1 <= w4_pos_w;
             fx_rnb2_en_s1  <= fx_rnb2_en;  fx_rnb2_rgb_s1 <= fx_rnb2_rgb; fx_rnb2_alp_s1 <= fx_rnb2_alpha;
             fx_sn_en_s1    <= fx_sn_act;   fx_sn_rgb_s1   <= fx_sn_rgb;   fx_sn_alp_s1   <= fx_sn_alpha;
+            fx_heat_en_s1  <= fx_heat_en;  fx_heat_rgb_s1 <= fx_heat_rgb; fx_heat_alp_s1 <= fx_heat_alpha;
             fx_hw_en_s1    <= fx_hw_en;    fx_hw_rgb_s1   <= fx_hw_rgb;   fx_hw_alp_s1   <= fx_hw_alpha;
             sun_in_s1      <= sun_in_w;    sun_ray_hit_s1 <= sun_ray_hit_w;
             sun_dx_s1      <= sun_dx_w[6:0]; sun_dy_s1    <= sun_dy_w[6:0];

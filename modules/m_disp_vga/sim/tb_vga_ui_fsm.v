@@ -19,6 +19,7 @@ module tb_vga_ui_fsm;
     wire [1:0]         data_view;
     wire               edit_limit_mode;
     wire [2:0]         edit_slot;
+    wire [2:0]         edit_step_idx;
     wire [2:0]         setting_cursor;
     wire signed [15:0] t_min_x10, t_max_x10;
     wire        [15:0] h_min_x10, h_max_x10, l_min, l_max;
@@ -27,8 +28,12 @@ module tb_vga_ui_fsm;
     wire               cfg_buzz_en, cfg_global_mute, cfg_theme_light;
 
     vga_ui_fsm #(
-        .HOLD_DELAY_CYCLES    (20),
-        .REPEAT_PERIOD_CYCLES (5)
+        .HOLD_DELAY_CYCLES  (20),
+        .REPEAT_SLOW_CYCLES (12),
+        .REPEAT_MED_CYCLES  (6),
+        .REPEAT_FAST_CYCLES (2),
+        .ACCEL1_STEPS       (3),
+        .ACCEL2_STEPS       (4)
     ) dut (
         .clk               (clk),
         .rst               (rst),
@@ -40,6 +45,7 @@ module tb_vga_ui_fsm;
         .data_view         (data_view),
         .edit_limit_mode   (edit_limit_mode),
         .edit_slot         (edit_slot),
+        .edit_step_idx     (edit_step_idx),
         .setting_cursor    (setting_cursor),
         .t_min_x10         (t_min_x10),
         .t_max_x10         (t_max_x10),
@@ -94,6 +100,7 @@ module tb_vga_ui_fsm;
 
         // 1) 上电默认值与硬拨码初始同步
         check("default page == 0",       page_id == 2'd0);
+        check("default step == 2 (1.0)", edit_step_idx == 3'd2);
         check("default T [180,300]",     t_min_x10 == 16'sd180 && t_max_x10 == 16'sd300);
         check("default H [350,750]",     h_min_x10 == 16'd350  && h_max_x10 == 16'd750);
         check("default L [80,650]",      l_min == 16'd80       && l_max == 16'd650);
@@ -125,11 +132,17 @@ module tb_vga_ui_fsm;
         press_btn(0); // BTNC -> enter EDIT_LIMIT_MODE (slot 0 = T_MAX)
         check("DATA BTNC -> edit lock",  edit_limit_mode == 1'b1 && edit_slot == 3'd0);
 
-        // 在 TEMP 视图按 BTNR 应在 slot 0 (T_MAX) 与 slot 1 (T_MIN) 间切换
+        // 在 TEMP 视图按 BTNR/BTNL 应在 0(T_MAX) <-> 1(T_MIN) <-> 6(STEP) 间循环
         press_btn(4);
         check("TEMP edit BTNR -> T_MIN", edit_slot == 3'd1);
+        press_btn(4);
+        check("TEMP edit BTNR -> STEP",  edit_slot == 3'd6);
+        press_btn(4);
+        check("TEMP edit BTNR -> T_MAX", edit_slot == 3'd0);
         press_btn(3);
-        check("TEMP edit BTNL -> T_MAX", edit_slot == 3'd0);
+        check("TEMP edit BTNL -> STEP",  edit_slot == 3'd6);
+        press_btn(4);
+        check("TEMP edit back -> T_MAX", edit_slot == 3'd0);
 
         // 疯狂调低 T_MAX (15 次)，必须钳位在 T_MIN + 20 = 200 (20.0 C)
         for (k = 0; k < 15; k = k + 1) press_btn(2);
@@ -140,15 +153,70 @@ module tb_vga_ui_fsm;
         for (k = 0; k < 30; k = k + 1) press_btn(2);
         check("T_MIN clamp -50",         t_min_x10 == -16'sd50);
 
-        // 退出编辑态并切回 ALL 视图，验证 6 槽位循环
+        // 退出编辑态并切回 ALL 视图，验证 7 槽位循环 (6(STEP) <-> 0..5)
         press_btn(0); // BTNC exit
         check("DATA BTNC -> exit edit",  edit_limit_mode == 1'b0);
         press_btn(1); // BTNU -> data_view = 0 (ALL)
         press_btn(0); // enter edit at slot 0
-        press_btn(3); // BTNL wrap 0 -> 5 (L_MIN)
-        check("ALL edit wrap 0 -> 5",    edit_slot == 3'd5);
-        press_btn(4); // BTNR wrap 5 -> 0
-        check("ALL edit wrap 5 -> 0",    edit_slot == 3'd0);
+        press_btn(3); // BTNL wrap 0 -> 6 (STEP)
+        check("ALL edit wrap 0 -> 6",    edit_slot == 3'd6);
+        press_btn(3); // BTNL 6 -> 5 (L_MIN)
+        check("ALL edit 6 -> 5 (L_MIN)", edit_slot == 3'd5);
+        press_btn(4); // BTNR 5 -> 6 (STEP)
+        check("ALL edit 5 -> 6 (STEP)",  edit_slot == 3'd6);
+        press_btn(4); // BTNR wrap 6 -> 0
+        check("ALL edit wrap 6 -> 0",    edit_slot == 3'd0);
+
+        // 4B) 验证 5 档刻度切换 (10/5/1/0.5/0.1)、各通道步进、防下溢与退出保留
+        press_btn(3); // slot 0 -> 6 (STEP)
+        // SLOT_STEP 下长按 BTNU 不应连发，仅单步 2 -> 1 (step=5)
+        @(negedge clk); btn[1] = 1'b1;
+        repeat (40) @(negedge clk);
+        btn[1] = 1'b0;
+        repeat (2) @(negedge clk);
+        check("STEP hold no repeat -> 1", edit_step_idx == 3'd1);
+        press_btn(1); // 1 -> 0 (step=10 -> raw 100)
+        check("STEP BTNU -> 0 (10)",      edit_step_idx == 3'd0);
+
+        // 用 step=10 (raw 100) 测试 T_MAX, H_MAX, L_MIN 防下溢
+        press_btn(4); // slot 6 -> 0 (T_MAX, 当前 200)
+        press_btn(1); // +100 -> 300
+        check("step=10 T_MAX +10.0C",     t_max_x10 == 16'sd300);
+        press_btn(4); // 1 (T_MIN)
+        press_btn(4); // 2 (H_MAX, 当前 750)
+        press_btn(1); // +100 -> 850
+        check("step=10 H_MAX +10.0%",     h_max_x10 == 16'd850);
+        press_btn(4); // 3 (H_MIN)
+        press_btn(4); // 4 (L_MAX, 当前 650)
+        press_btn(1); // +100 -> 750
+        check("step=10 L_MAX +100lx",     l_max == 16'd750);
+        press_btn(4); // 5 (L_MIN, 当前 80)
+        press_btn(2); // -100 防下溢钳位到 20
+        check("step=10 L_MIN clamp 20",   l_min == 16'd20);
+
+        // 切回 STEP 测 0.5 (idx=3 -> raw 5) 与 0.1 (idx=4 -> raw 1)
+        press_btn(4); // 5 -> 6 (STEP)
+        press_btn(2); // 0 -> 1 (5)
+        press_btn(2); // 1 -> 2 (1)
+        press_btn(2); // 2 -> 3 (0.5)
+        check("STEP BTND -> 3 (0.5)",     edit_step_idx == 3'd3);
+        press_btn(4); // 6 -> 0 (T_MAX=300)
+        press_btn(1); // +5 -> 305
+        check("step=0.5 T_MAX +0.5C",     t_max_x10 == 16'sd305);
+        press_btn(3); // 0 -> 6 (STEP)
+        press_btn(2); // 3 -> 4 (0.1)
+        check("STEP BTND -> 4 (0.1)",     edit_step_idx == 3'd4);
+        press_btn(4); // 6 -> 0 (T_MAX=305)
+        press_btn(1); // +1 -> 306
+        check("step=0.1 T_MAX +0.1C",     t_max_x10 == 16'sd306);
+        press_btn(0); // exit edit -> 刻度应保持 4
+        check("exit edit keeps step=4",   edit_step_idx == 3'd4);
+        // 切回默认刻度 2 (1.0) 供后续测试使用
+        press_btn(0); // enter edit
+        press_btn(3); // 0 -> 6 (STEP)
+        press_btn(1); // 4 -> 3
+        press_btn(1); // 3 -> 2
+        check("restore step -> 2 (1.0)",  edit_step_idx == 3'd2);
         press_btn(0); // exit edit
 
         // 5) 界面 2 (CONFIG)：8 项设置与最后操作生效
@@ -200,28 +268,46 @@ module tb_vga_ui_fsm;
         repeat (2) @(negedge clk);
         check("nav hold no repeat",      data_view == 2'd3);
 
-        // 进入编辑态（默认 slot = L_MAX = 4）切回 slot 0 (T_MAX) 测长按连发
+        // 进入编辑态并切到 slot 0 (T_MAX) 测三段渐进长按加速
+        // 参数：HOLD_DELAY=20, SLOW=12(3步), MED=6(4步), FAST=2
         press_btn(1); // data_view -> 2
         press_btn(1); // data_view -> 1
         press_btn(1); // data_view -> 0 (ALL)
         press_btn(0); // enter edit_limit_mode, edit_slot = 0 (T_MAX)
         check("enter edit for hold",     edit_limit_mode == 1'b1 && edit_slot == 3'd0);
-        // 记住当前 t_max_x10，长按 BTNU 38 拍（1 次按下 + 20 拍首连发 + 3 次 5 拍连发 = +5 步）
+        // 设 step=0.1 (raw 1) 便于精确计数每次连发步数且不触顶
+        press_btn(3); // 0 -> 6 (STEP)
+        press_btn(2); // 2 -> 3
+        press_btn(2); // 3 -> 4 (0.1)
+        press_btn(4); // 6 -> 0 (T_MAX)
         begin : hold_test_blk
             reg signed [15:0] t_before;
+            integer steps_s1, steps_s2, steps_s3;
             t_before = t_max_x10;
             @(negedge clk); btn[1] = 1'b1;
-            repeat (38) @(negedge clk);
+            // 1) 按下 + 20 拍起步 + 36 拍 Stage1(12拍/步) = 56 拍
+            repeat (58) @(negedge clk);
+            steps_s1 = t_max_x10 - t_before;
+            // 2) 再按 24 拍 Stage2(6拍/步) -> 应增加约 4 步
+            repeat (24) @(negedge clk);
+            steps_s2 = (t_max_x10 - t_before) - steps_s1;
+            // 3) 再按 24 拍 Stage3(2拍/步) -> 应增加约 12 步（显著快于 Stage2）
+            repeat (24) @(negedge clk);
+            steps_s3 = (t_max_x10 - t_before) - steps_s1 - steps_s2;
             btn[1] = 1'b0;
             repeat (3) @(negedge clk);
-            check("hold BTNU repeats T_MAX+", t_max_x10 >= (t_before + 16'sd40));
+            $display("  [info] 3-stage hold steps: S1=%0d, S2=%0d, S3=%0d", steps_s1, steps_s2, steps_s3);
+            check("hold Stage1 slow repeat",    steps_s1 >= 4 && steps_s1 <= 6);
+            check("hold Stage2 faster than S1", steps_s2 >= 4);
+            check("hold Stage3 fastest (>=10)", steps_s3 >= 10);
 
+            // 测长按 BTND 连发
             t_before = t_max_x10;
             @(negedge clk); btn[2] = 1'b1;
-            repeat (38) @(negedge clk);
+            repeat (90) @(negedge clk);
             btn[2] = 1'b0;
             repeat (3) @(negedge clk);
-            check("hold BTND repeats T_MAX-", t_max_x10 <= (t_before - 16'sd40));
+            check("hold BTND 3-stage T_MAX-",   t_max_x10 <= (t_before - 16'sd12));
         end
         press_btn(0); // exit edit mode
 

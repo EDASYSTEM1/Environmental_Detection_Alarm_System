@@ -89,7 +89,7 @@ module vga_disp #(
     // ========================================================================
     wire [1:0] page_id_sys, data_view_sys, led_mode_sys, fan_mode_sys, humid_mode_sys;
     wire       home_box_id_sys, home_hud_compact_sys, edit_limit_mode_sys;
-    wire [2:0] edit_slot_sys, setting_cursor_sys;
+    wire [2:0] edit_slot_sys, edit_step_idx_sys, setting_cursor_sys;
     wire       auto_react_master_sys, cfg_theme_light_sys;
 
     vga_ui_fsm u_ui_fsm (
@@ -103,6 +103,7 @@ module vga_disp #(
         .data_view         (data_view_sys),
         .edit_limit_mode   (edit_limit_mode_sys),
         .edit_slot         (edit_slot_sys),
+        .edit_step_idx     (edit_step_idx_sys),
         .setting_cursor    (setting_cursor_sys),
         .t_min_x10         (t_min_x10),
         .t_max_x10         (t_max_x10),
@@ -156,14 +157,14 @@ module vga_disp #(
     assign home_box_id_out = home_box_id_sys;
 
     // ========================================================================
-    // 3. 100 MHz -> 74.25 MHz 233-bit 握手邮箱（场消隐原子提交）
+    // 3. 100 MHz -> 74.25 MHz 236-bit 握手邮箱（场消隐原子提交）
     // ========================================================================
-    localparam integer MAILBOX_W = 23 + 96 + 70 + 38 + 6;
+    localparam integer MAILBOX_W = 26 + 96 + 70 + 38 + 6;
 
     wire [MAILBOX_W-1:0] live_payload = {
         ddr_loading, ddr_scene_ready, ddr_scene_id,
         page_id_sys, home_box_id_sys, home_hud_compact_sys, data_view_sys,
-        edit_limit_mode_sys, edit_slot_sys, setting_cursor_sys, auto_react_master_sys,
+        edit_limit_mode_sys, edit_slot_sys, edit_step_idx_sys, setting_cursor_sys, auto_react_master_sys,
         led_mode_sys, fan_mode_sys, humid_mode_sys, cfg_theme_light_sys,
         cfg_global_mute, cfg_buzz_en,
         t_min_x10, t_max_x10, h_min_x10, h_max_x10, l_min, l_max,
@@ -190,7 +191,7 @@ module vga_disp #(
     wire        [3:0]  p_ddr_scene_id;
     wire [1:0]         p_page_id, p_data_view, p_led_mode, p_fan_mode, p_humid_mode;
     wire               p_home_box_id, p_home_hud_compact, p_edit_mode;
-    wire [2:0]         p_edit_slot, p_setting_cursor;
+    wire [2:0]         p_edit_slot, p_edit_step_idx, p_setting_cursor;
     wire               p_auto_react_master, p_theme_light, p_global_mute, p_buzz_en;
     wire signed [15:0] p_t_min_x10, p_t_max_x10, p_temp_x10;
     wire        [15:0] p_h_min_x10, p_h_max_x10, p_l_min, p_l_max, p_humi_x10, p_lux;
@@ -205,7 +206,7 @@ module vga_disp #(
     assign {
         p_ddr_loading, p_ddr_scene_ready, p_ddr_scene_id,
         p_page_id, p_home_box_id, p_home_hud_compact, p_data_view,
-        p_edit_mode, p_edit_slot, p_setting_cursor, p_auto_react_master,
+        p_edit_mode, p_edit_slot, p_edit_step_idx, p_setting_cursor, p_auto_react_master,
         p_led_mode, p_fan_mode, p_humid_mode, p_theme_light,
         p_global_mute, p_buzz_en,
         p_t_min_x10, p_t_max_x10, p_h_min_x10, p_h_max_x10, p_l_min, p_l_max,
@@ -494,7 +495,8 @@ module vga_disp #(
         .pix_clk           (pix_clk),           .pix_rst           (pix_rst),
         .x                 (x),                 .y                 (y),
         .data_view         (p_data_view),       .edit_mode         (p_edit_mode),
-        .edit_slot         (p_edit_slot),       .sensor_fault      (p_fault),
+        .edit_slot         (p_edit_slot),       .edit_step_idx     (p_edit_step_idx),
+        .sensor_fault      (p_fault),
         .alarm_detail      (p_alarm_detail),    .frame_cnt         (frame_cnt),
         .theme_light       (p_theme_light),
         .scope_rd_idx      (data_scope_rd_idx),

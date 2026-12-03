@@ -52,8 +52,8 @@ module vga_render_doom_fire (
     reg [11:0] ram_addr;
     reg [3:0]  ram_din;
 
-    // Stage 0 坐标映射（零除法：dx*29>>8 -> 0..127, dy*86>>8 -> 0..31）
-    wire [9:0]  fire_top = g_bot - 10'd96;
+    // Stage 0 坐标映射（128px 高度：每格 4px，fy_w = dy_w[6:2] 零乘法零除法）
+    wire [9:0]  fire_top = g_bot - 10'd128;
     wire        in_fire_w = fire_active && (x >= 11'd76) && (x < 11'd1204) &&
                             (y >= fire_top) && (y < g_bot);
     wire [10:0] dx_w = x - 11'd76;
@@ -61,15 +61,13 @@ module vga_render_doom_fire (
 
     // dx * 29 = dx*32 - dx*2 - dx
     wire [15:0] dx29_w = ({dx_w, 5'd0}) - ({4'd0, dx_w, 1'b0}) - ({5'd0, dx_w});
-    // dy * 86 = dy*64 + dy*16 + dy*4 + dy*2
-    wire [14:0] dy86_w = ({2'd0, dy_w, 6'd0}) + ({4'd0, dy_w, 4'd0}) +
-                         ({6'd0, dy_w, 2'd0}) + ({7'd0, dy_w, 1'b0});
     wire [6:0]  fx_w = (dx29_w[15:8] > 8'd127) ? 7'd127 : dx29_w[14:8];
-    wire [4:0]  fy_w = (dy86_w[14:8] > 7'd31)  ? 5'd31  : dy86_w[12:8];
+    wire [4:0]  fy_w = dy_w[6:2];
 
-    // 火焰传播计算（在 ST_WRITE 拍使用 ram_dout 和 lfsr）
-    wire [1:0]  decay_w = (lfsr[1:0] == 2'd0) ? 2'd1 :
-                          ((lfsr[2:0] == 3'd1) ? 2'd2 : 2'd0);
+    // 火焰传播计算（略降衰减率让 128px 火舌更高更旺）
+    wire [1:0]  decay_w = (lfsr[2:0] == 3'd0) ? 2'd1 :
+                          (lfsr[3:0] == 4'd1) ? 2'd2 :
+                          (lfsr[2:0] == 3'd2) ? 2'd1 : 2'd0;
     wire [3:0]  next_val_w = (ram_dout > {2'd0, decay_w}) ? (ram_dout - {2'd0, decay_w}) : 4'd0;
 
     reg [6:0]   nx_w;
@@ -81,14 +79,15 @@ module vga_render_doom_fire (
         endcase
     end
 
-    // 首次点火底 10 行渐变种子 (fsm_cnt[11:7] = row 22..31)
+    // 首次点火底 14 行渐变种子 (fsm_cnt[11:7] = row 18..31)
     wire [4:0]  warm_row = fsm_cnt[11:7];
-    wire [3:0]  warm_base = (warm_row >= 5'd22) ? (warm_row - 5'd22 + 4'd4) : 4'd0;
+    wire [3:0]  warm_base = (warm_row >= 5'd18) ? (warm_row - 5'd18 + 4'd2) : 4'd0;
     wire [4:0]  warm_sum  = {1'b0, warm_base} + {3'd0, lfsr[1:0]};
-    wire [3:0]  warm_val  = (warm_row < 5'd22) ? 4'd0 :
+    wire [3:0]  warm_val  = (warm_row < 5'd18) ? 4'd0 :
                             (warm_sum > 5'd15) ? 4'd15 : warm_sum[3:0];
 
-    wire [3:0]  bot_seed_val = (4'd12 + {2'd0, lfsr[1:0]});
+    wire [3:0]  bot_seed_val = (lfsr[1:0] == 2'd0) ? 4'd13 :
+                               (lfsr[1:0] == 2'd1) ? 4'd14 : 4'd15;
 
     // RAM 地址与写使能复用
     always @(*) begin

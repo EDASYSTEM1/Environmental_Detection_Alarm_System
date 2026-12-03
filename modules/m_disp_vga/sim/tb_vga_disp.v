@@ -293,7 +293,7 @@ module tb_vga_disp;
         check("H_TOTAL == 1650", line_pix_cnt == 1650);
         check("HS width == 40",  hs_high_cnt  == 40);
 
-        if (!$test$plusargs("FX_A") && !$test$plusargs("FX_B") && !$test$plusargs("FX_P")) begin : std_ui_blk
+        if (!$test$plusargs("FX_A") && !$test$plusargs("FX_B") && !$test$plusargs("FX_P") && !$test$plusargs("S8_VIS")) begin : std_ui_blk
         // 2) 切至界面 1 (DATA ALL · DARK) 并注入波形波动
         press_btn(4); // BTNR -> Page 1 (DATA ALL)
         // 先跑 2 帧完成首帧预填与波形推进
@@ -821,6 +821,67 @@ module tb_vga_disp;
             scan_frame_and_optionally_dump("s7_11_page1_data_font.ppm", dump_ppm,
                 frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
             check("S7_11 data font ok", blank_nonzero == 0);
+        end
+
+        // 11F) Stage 8 专项视觉验证 (+S8_VIS)：过热太阳/血月狂转抖动 + BOX-02 过热 + 界面 2 STEP 刻度卡
+        if ($test$plusargs("S8_VIS")) begin : s8_vis_blk
+            integer fi;
+            wait (ddr_calib_done === 1'b1);
+            if (dut.p_home_box_id) press_btn(1); // 确保从 BOX-01 开始
+            load_bmp_to_slot("B1_HOT.BMP", 4'd2);
+            load_bmp_to_slot("B2_HOT.BMP", 4'd8);
+
+            // (1) BOX-01 过热白天：红温烈焰太阳 + 扩大芒刺 + 128px 旺火 + 四边红温暗角 + 上升火星 + 熔岩倒影
+            sw[15] = 1'b0;
+            temp_x10 = 16'sd395; humi_x10 = 16'd460; lux = 16'd520;
+            alarm_level = 4'd2; alarm_src = 4'b0001; alarm_detail = 6'b000001; // t_high
+            @(negedge clk); ddr_scene_ready = 1'b1; ddr_scene_id = 4'd2;
+            dut.u_home_scene.u_ppu.lux_smooth = 12'd520;
+            for (fi = 0; fi < 6; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_01_b1_hot_day.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_01 b1 hot day ok", blank_nonzero == 0);
+
+            // (2) BOX-01 过热暗夜（血月 + 12 道旋转芒刺 + 抖动两帧对比）
+            temp_x10 = 16'sd395; humi_x10 = 16'd460; lux = 16'd15;
+            alarm_level = 4'd2; alarm_src = 4'b0101; alarm_detail = 6'b100001; // l_low + t_high
+            @(negedge clk); ddr_scene_id = 4'd2;
+            dut.u_home_scene.u_ppu.lux_smooth = 12'd15;
+            for (fi = 0; fi < 3; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_02_b1_hot_night_f1.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_02 b1 blood moon f1 ok", blank_nonzero == 0);
+            for (fi = 0; fi < 3; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_03_b1_hot_night_f2.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_03 b1 blood moon f2 ok", blank_nonzero == 0);
+
+            // (3) BOX-02 过热（128px 旺火 + 顶棚红警光幕 + 四边红温暗角 + 上升火星 + 暖红滤镜）
+            press_btn(1); // BOX-01 -> BOX-02
+            temp_x10 = 16'sd395; humi_x10 = 16'd460; lux = 16'd420;
+            alarm_level = 4'd2; alarm_src = 4'b0001; alarm_detail = 6'b000001; // t_high
+            @(negedge clk); ddr_scene_id = 4'd8;
+            dut.u_home_scene.u_ppu.lux_smooth = 12'd420;
+            for (fi = 0; fi < 5; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_04_b2_hot.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_04 b2 hot ok", blank_nonzero == 0);
+
+            // (4) 界面 2 ALL 视图：默认 STEP=1 + 进入编辑聚焦 SLOT_STEP 金框高亮
+            press_btn(4); // HOME -> DATA (ALL)
+            temp_x10 = 16'sd253; humi_x10 = 16'd550; lux = 16'd380;
+            alarm_level = 4'd0; alarm_src = 4'd0; alarm_detail = 6'd0;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_05_data_all_default.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_05 data all default ok", blank_nonzero == 0);
+
+            press_btn(0); // enter edit (slot 0)
+            press_btn(3); // BTNL -> SLOT_STEP (slot 6)
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s8_06_data_all_step_edit.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S8_06 data step edit ok", blank_nonzero == 0);
         end
 
         $display("=====================================================");

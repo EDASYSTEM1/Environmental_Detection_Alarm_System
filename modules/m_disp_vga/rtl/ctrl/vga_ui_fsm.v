@@ -10,8 +10,12 @@
 `default_nettype none
 
 module vga_ui_fsm #(
-    parameter integer HOLD_DELAY_CYCLES    = 40_000_000, // 400 ms 长按启动延时 @ 100 MHz
-    parameter integer REPEAT_PERIOD_CYCLES = 12_000_000  // 120 ms 连发步进周期 (~8.3 步/秒)
+    parameter integer HOLD_DELAY_CYCLES  = 40_000_000, // 400 ms 长按启动延时 @ 100 MHz
+    parameter integer REPEAT_SLOW_CYCLES = 12_000_000, // Stage 1: 120 ms/步 (~8.3 步/秒)
+    parameter integer REPEAT_MED_CYCLES  =  6_000_000, // Stage 2: 60 ms/步 (~16.7 步/秒)
+    parameter integer REPEAT_FAST_CYCLES =  2_500_000, // Stage 3: 25 ms/步 (40 步/秒)
+    parameter integer ACCEL1_STEPS       = 8,          // Stage 1 持续步数
+    parameter integer ACCEL2_STEPS       = 20          // Stage 2 持续步数
 ) (
     input  wire               clk,
     input  wire               rst,
@@ -24,7 +28,8 @@ module vga_ui_fsm #(
     output reg                home_hud_compact,  // 0=标准 98px 底座, 1=极简 48px 底座
     output reg         [1:0]  data_view,         // 0=ALL, 1=TEMP, 2=HUMI, 3=LUX
     output reg                edit_limit_mode,   // 1=界面 2 警戒线编辑锁定态
-    output reg         [2:0]  edit_slot,         // 0=T_MAX,1=T_MIN,2=H_MAX,3=H_MIN,4=L_MAX,5=L_MIN
+    output reg         [2:0]  edit_slot,         // 0=T_MAX,1=T_MIN,2=H_MAX,3=H_MIN,4=L_MAX,5=L_MIN,6=STEP
+    output reg         [2:0]  edit_step_idx,     // 0=10, 1=5, 2=1(默认), 3=0.5, 4=0.1
     output reg         [2:0]  setting_cursor,    // 界面 3 焦点 0..7
 
     // 三路安全区间 [MIN, MAX]
@@ -45,18 +50,21 @@ module vga_ui_fsm #(
     output reg                cfg_theme_light    // 对应 SW[15]
 );
 
-    // 区间限幅、步进与最小防交叉间距（与定稿 HTML 完全一致）
+    // 区间限幅与最小防交叉间距（三路共享 5 档原始 LSB 步进表：100/50/10/5/1）
     localparam signed [15:0] T_DEF_MIN = 16'sd180, T_DEF_MAX = 16'sd300;
     localparam signed [15:0] T_LIM_LO  = -16'sd50, T_LIM_HI  = 16'sd500;
-    localparam signed [15:0] T_STEP    = 16'sd10,  T_GAP     = 16'sd20;
+    localparam signed [15:0] T_GAP     = 16'sd20;
 
     localparam [15:0] H_DEF_MIN = 16'd350, H_DEF_MAX = 16'd750;
     localparam [15:0] H_LIM_LO  = 16'd100, H_LIM_HI  = 16'd950;
-    localparam [15:0] H_STEP    = 16'd20,  H_GAP     = 16'd60;
+    localparam [15:0] H_GAP     = 16'd60;
 
     localparam [15:0] L_DEF_MIN = 16'd80,  L_DEF_MAX = 16'd650;
     localparam [15:0] L_LIM_LO  = 16'd20,  L_LIM_HI  = 16'd950;
-    localparam [15:0] L_STEP    = 16'd20,  L_GAP     = 16'd60;
+    localparam [15:0] L_GAP     = 16'd60;
+
+    localparam [2:0]  SLOT_STEP = 3'd6;
+    localparam [2:0]  STEP_DEF  = 3'd2; // 默认档位：1 (T/H=1.0, L=10 lx)
 
     localparam [1:0] MODE_AUTO = 2'd0,
                      MODE_ON   = 2'd1,
@@ -77,7 +85,8 @@ module vga_ui_fsm #(
     reg        sw_inited;
     reg        sw10_d, sw11_d, sw15_d;
     reg [25:0] hold_cnt;
-    reg        hold_repeating;
+    reg [1:0]  hold_stage;    // 0=起步延时, 1=慢速, 2=中速, 3=高速
+    reg [5:0]  hold_steps;    // 当前加速段已触发步数
 
     wire [4:0] btn_rise = btn & ~btn_d;
     wire       btn_c    = btn_rise[0];
@@ -86,11 +95,33 @@ module vga_ui_fsm #(
     wire       btn_l    = btn_rise[3];
     wire       btn_r    = btn_rise[4];
 
-    // 编辑态下 BTNU / BTND 单键长按连发脉冲（短按仅触发 1 次，长按 >400ms 后每 120ms 步进 1 次）
-    wire edit_hold_active = (page_id == 2'd1) && edit_limit_mode && (btn[1] ^ btn[2]);
-    wire repeat_pulse     = edit_hold_active && (
-                            (!hold_repeating && (hold_cnt == (HOLD_DELAY_CYCLES - 1))) ||
-                            ( hold_repeating && (hold_cnt == (REPEAT_PERIOD_CYCLES - 1))));
+    // 5 档原始 LSB 步进表：温湿度 10.0/5.0/1.0/0.5/0.1，光照 100/50/10/5/1 lx
+    reg [15:0] step_raw_u;
+    always @(*) begin
+        case (edit_step_idx)
+            3'd0:    step_raw_u = 16'd100;
+            3'd1:    step_raw_u = 16'd50;
+            3'd2:    step_raw_u = 16'd10;
+            3'd3:    step_raw_u = 16'd5;
+            3'd4:    step_raw_u = 16'd1;
+            default: step_raw_u = 16'd10;
+        endcase
+    end
+    wire signed [15:0] step_raw_s = $signed(step_raw_u);
+
+    // 三段渐进加速连发（仅在界面 2 编辑态且非 SLOT_STEP 时生效）
+    reg [25:0] hold_target;
+    always @(*) begin
+        case (hold_stage)
+            2'd0:    hold_target = HOLD_DELAY_CYCLES  - 1;
+            2'd1:    hold_target = REPEAT_SLOW_CYCLES - 1;
+            2'd2:    hold_target = REPEAT_MED_CYCLES  - 1;
+            default: hold_target = REPEAT_FAST_CYCLES - 1;
+        endcase
+    end
+
+    wire edit_hold_active = (page_id == 2'd1) && edit_limit_mode && (edit_slot != SLOT_STEP) && (btn[1] ^ btn[2]);
+    wire repeat_pulse     = edit_hold_active && (hold_cnt == hold_target);
     wire edit_up          = btn_u  || (btn[1] && !btn[2] && repeat_pulse);
     wire edit_dn          = btn_dn || (btn[2] && !btn[1] && repeat_pulse);
 
@@ -106,7 +137,8 @@ module vga_ui_fsm #(
             sw11_d            <= 1'b0;
             sw15_d            <= 1'b0;
             hold_cnt          <= 26'd0;
-            hold_repeating    <= 1'b0;
+            hold_stage        <= 2'd0;
+            hold_steps        <= 6'd0;
 
             page_id           <= 2'd0;
             home_box_id       <= 1'b0;
@@ -114,6 +146,7 @@ module vga_ui_fsm #(
             data_view         <= 2'd0;
             edit_limit_mode   <= 1'b0;
             edit_slot         <= 3'd0;
+            edit_step_idx     <= STEP_DEF;
             setting_cursor    <= 3'd0;
 
             t_min_x10         <= T_DEF_MIN;
@@ -133,121 +166,153 @@ module vga_ui_fsm #(
         end else begin
             btn_d <= btn;
 
-            // 长按连发计时器（仅在界面 2 编辑态按住单一方向键时递增）
+            // 三段渐进长按连发计时器（松键/双键/退编辑/SLOT_STEP 时立即清零）
             if (!edit_hold_active || btn_u || btn_dn) begin
-                hold_cnt       <= 26'd0;
-                hold_repeating <= 1'b0;
-            end else if (!hold_repeating) begin
-                if (hold_cnt == (HOLD_DELAY_CYCLES - 1)) begin
-                    hold_cnt       <= 26'd0;
-                    hold_repeating <= 1'b1;
-                end else begin
-                    hold_cnt <= hold_cnt + 26'd1;
-                end
+                hold_cnt   <= 26'd0;
+                hold_stage <= 2'd0;
+                hold_steps <= 6'd0;
+            end else if (hold_cnt == hold_target) begin
+                hold_cnt <= 26'd0;
+                case (hold_stage)
+                    2'd0: begin
+                        hold_stage <= 2'd1;
+                        hold_steps <= 6'd0;
+                    end
+                    2'd1: begin
+                        if ((hold_steps + 6'd1) >= ACCEL1_STEPS[5:0]) begin
+                            hold_stage <= 2'd2;
+                            hold_steps <= 6'd0;
+                        end else begin
+                            hold_steps <= hold_steps + 6'd1;
+                        end
+                    end
+                    2'd2: begin
+                        if ((hold_steps + 6'd1) >= ACCEL2_STEPS[5:0]) begin
+                            hold_stage <= 2'd3;
+                            hold_steps <= 6'd0;
+                        end else begin
+                            hold_steps <= hold_steps + 6'd1;
+                        end
+                    end
+                    default: begin
+                        hold_stage <= 2'd3;
+                    end
+                endcase
             end else begin
-                if (hold_cnt == (REPEAT_PERIOD_CYCLES - 1))
-                    hold_cnt <= 26'd0;
-                else
-                    hold_cnt <= hold_cnt + 26'd1;
+                hold_cnt <= hold_cnt + 26'd1;
             end
 
             // ================================================================
             // 1. 5 按键交互状态机
             // ================================================================
             if ((page_id == 2'd1) && edit_limit_mode) begin
-                // ---- EDIT_LIMIT_MODE（界面 2 中键锁定编辑态，支持短按与长按连发）----
+                // ---- EDIT_LIMIT_MODE（界面 2 中键锁定编辑态，支持 5 档刻度与三段加速连发）----
                 if (btn_c) begin
                     edit_limit_mode <= 1'b0;
                 end else if (edit_up) begin
                     case (edit_slot)
-                        3'd0: begin // T_MAX +1.0 C
-                            if ((t_max_x10 + T_STEP) <= T_LIM_HI)
-                                t_max_x10 <= t_max_x10 + T_STEP;
+                        3'd0: begin // T_MAX +step
+                            if ((t_max_x10 + step_raw_s) <= T_LIM_HI)
+                                t_max_x10 <= t_max_x10 + step_raw_s;
                             else
                                 t_max_x10 <= T_LIM_HI;
                         end
-                        3'd1: begin // T_MIN +1.0 C (<= T_MAX - 2.0 C)
-                            if ((t_min_x10 + T_STEP) <= (t_max_x10 - T_GAP))
-                                t_min_x10 <= t_min_x10 + T_STEP;
+                        3'd1: begin // T_MIN +step (<= T_MAX - 2.0 C)
+                            if ((t_min_x10 + step_raw_s) <= (t_max_x10 - T_GAP))
+                                t_min_x10 <= t_min_x10 + step_raw_s;
                             else
                                 t_min_x10 <= t_max_x10 - T_GAP;
                         end
-                        3'd2: begin // H_MAX +2.0 %
-                            if ((h_max_x10 + H_STEP) <= H_LIM_HI)
-                                h_max_x10 <= h_max_x10 + H_STEP;
+                        3'd2: begin // H_MAX +step
+                            if ((h_max_x10 + step_raw_u) <= H_LIM_HI)
+                                h_max_x10 <= h_max_x10 + step_raw_u;
                             else
                                 h_max_x10 <= H_LIM_HI;
                         end
-                        3'd3: begin // H_MIN +2.0 % (<= H_MAX - 6.0 %)
-                            if ((h_min_x10 + H_STEP + H_GAP) <= h_max_x10)
-                                h_min_x10 <= h_min_x10 + H_STEP;
+                        3'd3: begin // H_MIN +step (<= H_MAX - 6.0 %)
+                            if ((h_min_x10 + step_raw_u + H_GAP) <= h_max_x10)
+                                h_min_x10 <= h_min_x10 + step_raw_u;
                             else
                                 h_min_x10 <= h_max_x10 - H_GAP;
                         end
-                        3'd4: begin // L_MAX +20 lx
-                            if ((l_max + L_STEP) <= L_LIM_HI)
-                                l_max <= l_max + L_STEP;
+                        3'd4: begin // L_MAX +step
+                            if ((l_max + step_raw_u) <= L_LIM_HI)
+                                l_max <= l_max + step_raw_u;
                             else
                                 l_max <= L_LIM_HI;
                         end
-                        3'd5: begin // L_MIN +20 lx (<= L_MAX - 60 lx)
-                            if ((l_min + L_STEP + L_GAP) <= l_max)
-                                l_min <= l_min + L_STEP;
+                        3'd5: begin // L_MIN +step (<= L_MAX - 60 lx)
+                            if ((l_min + step_raw_u + L_GAP) <= l_max)
+                                l_min <= l_min + step_raw_u;
                             else
                                 l_min <= l_max - L_GAP;
+                        end
+                        SLOT_STEP: begin // 步进刻度调大 (0.1->0.5->1->5->10 循环)
+                            edit_step_idx <= (edit_step_idx == 3'd0) ? 3'd4 : (edit_step_idx - 3'd1);
                         end
                         default: ;
                     endcase
                 end else if (edit_dn) begin
                     case (edit_slot)
-                        3'd0: begin // T_MAX -1.0 C (>= T_MIN + 2.0 C)
-                            if ((t_max_x10 - T_STEP) >= (t_min_x10 + T_GAP))
-                                t_max_x10 <= t_max_x10 - T_STEP;
+                        3'd0: begin // T_MAX -step (>= T_MIN + 2.0 C)
+                            if ((t_max_x10 - step_raw_s) >= (t_min_x10 + T_GAP))
+                                t_max_x10 <= t_max_x10 - step_raw_s;
                             else
                                 t_max_x10 <= t_min_x10 + T_GAP;
                         end
-                        3'd1: begin // T_MIN -1.0 C
-                            if ((t_min_x10 - T_STEP) >= T_LIM_LO)
-                                t_min_x10 <= t_min_x10 - T_STEP;
+                        3'd1: begin // T_MIN -step
+                            if ((t_min_x10 - step_raw_s) >= T_LIM_LO)
+                                t_min_x10 <= t_min_x10 - step_raw_s;
                             else
                                 t_min_x10 <= T_LIM_LO;
                         end
-                        3'd2: begin // H_MAX -2.0 % (>= H_MIN + 6.0 %)
-                            if (h_max_x10 >= (h_min_x10 + H_GAP + H_STEP))
-                                h_max_x10 <= h_max_x10 - H_STEP;
+                        3'd2: begin // H_MAX -step (>= H_MIN + 6.0 %，无符号先比再减防下溢)
+                            if (h_max_x10 >= (h_min_x10 + H_GAP + step_raw_u))
+                                h_max_x10 <= h_max_x10 - step_raw_u;
                             else
                                 h_max_x10 <= h_min_x10 + H_GAP;
                         end
-                        3'd3: begin // H_MIN -2.0 %
-                            if (h_min_x10 >= (H_LIM_LO + H_STEP))
-                                h_min_x10 <= h_min_x10 - H_STEP;
+                        3'd3: begin // H_MIN -step
+                            if (h_min_x10 >= (H_LIM_LO + step_raw_u))
+                                h_min_x10 <= h_min_x10 - step_raw_u;
                             else
                                 h_min_x10 <= H_LIM_LO;
                         end
-                        3'd4: begin // L_MAX -20 lx (>= L_MIN + 60 lx)
-                            if (l_max >= (l_min + L_GAP + L_STEP))
-                                l_max <= l_max - L_STEP;
+                        3'd4: begin // L_MAX -step (>= L_MIN + 60 lx)
+                            if (l_max >= (l_min + L_GAP + step_raw_u))
+                                l_max <= l_max - step_raw_u;
                             else
                                 l_max <= l_min + L_GAP;
                         end
-                        3'd5: begin // L_MIN -20 lx
-                            if (l_min >= (L_LIM_LO + L_STEP))
-                                l_min <= l_min - L_STEP;
+                        3'd5: begin // L_MIN -step
+                            if (l_min >= (L_LIM_LO + step_raw_u))
+                                l_min <= l_min - step_raw_u;
                             else
                                 l_min <= L_LIM_LO;
+                        end
+                        SLOT_STEP: begin // 步进刻度调小 (10->5->1->0.5->0.1 循环)
+                            edit_step_idx <= (edit_step_idx == 3'd4) ? 3'd0 : (edit_step_idx + 3'd1);
                         end
                         default: ;
                     endcase
                 end else if (btn_l) begin
                     if (data_view == 2'd0)
-                        edit_slot <= (edit_slot == 3'd0) ? 3'd5 : (edit_slot - 3'd1);
+                        edit_slot <= (edit_slot == 3'd0) ? SLOT_STEP : (edit_slot - 3'd1);
+                    else if (edit_slot == SLOT_STEP)
+                        edit_slot <= view_slot_base + 3'd1;
+                    else if (edit_slot == view_slot_base)
+                        edit_slot <= SLOT_STEP;
                     else
-                        edit_slot <= (edit_slot == view_slot_base) ? (view_slot_base + 3'd1) : view_slot_base;
+                        edit_slot <= view_slot_base;
                 end else if (btn_r) begin
                     if (data_view == 2'd0)
-                        edit_slot <= (edit_slot == 3'd5) ? 3'd0 : (edit_slot + 3'd1);
+                        edit_slot <= (edit_slot == SLOT_STEP) ? 3'd0 : (edit_slot + 3'd1);
+                    else if (edit_slot == SLOT_STEP)
+                        edit_slot <= view_slot_base;
+                    else if (edit_slot == view_slot_base)
+                        edit_slot <= view_slot_base + 3'd1;
                     else
-                        edit_slot <= (edit_slot == view_slot_base) ? (view_slot_base + 3'd1) : view_slot_base;
+                        edit_slot <= SLOT_STEP;
                 end
             end else begin
                 // ---- NAV_MODE（全局导航态）----

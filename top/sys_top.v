@@ -1,80 +1,105 @@
 // ============================================================================
-//  top/sys_top.v —— 环境监测警报系统 · 系统顶层（组长专属，别人别改）
+//  top/sys_top.v —— 环境监测警报系统 · 系统顶层
 //
-//  ┌──────────────────────────────────────────────────────────────────────┐
-//  │  CLK100MHZ 100 MHz ──► rst_sync ──► tick_gen (1kHz / 10Hz / 1Hz)     │
-//  │                                                                      │
-//  │  Pmod JB ─► th_sensor  ──(temp/humi/valid)──┐                        │
-//  │  Pmod JC ─► light_sensor ─(lux/adc/valid)───┤                        │
-//  │                                             ▼                        │
-//  │                                     sensor_snapshot  ← 数据快照       │
-//  │                                             │                        │
-//  │  SW[15:0] ─────────────────────────────────►│                        │
-//  │                                     alarm_ctrl ──► LED / BUZZ(Pmod JD)│
-//  │                                             │                        │
-//  │                          ┌──────────────────┴────────────┐           │
-//  │                          ▼                               ▼           │
-//  │                    disp_ctrl (OLED+数码管)        vga_disp (VGA)      │
-//  └──────────────────────────────────────────────────────────────────────┘
-//
-//  这一版是"骨架"：传感器/显示都是空壳，但连线、时钟、复位、引脚全部按最终
-//  形态定死。组员把自己的模块内部填完，顶层**一行都不用改**。
-//
-//  唯一需要改这里的情况：新增模块、或接口协议变更（见 docs/接口协议.md 第七节）。
+//  单 100 MHz 主时钟域（传感器/快照/报警/OLED+数码管/串口/按键）
+//  + 74.25 MHz VGA 像素子域（封装于 vga_disp 内部，经握手邮箱安全跨时钟域）。
+//  蜂鸣器保持本工程既定配置：ACTIVE_BUZZER = 1，引脚 BUZZ = H4。
 // ============================================================================
+`default_nettype none
+
 module sys_top #(
-    parameter integer CLK_HZ = 100_000_000      // 仿真时改成 1000 可以跑得飞快
+    parameter integer CLK_HZ                  = 100_000_000,
+    parameter integer TH_QUARTER_CYCLES       = 250,
+    parameter integer TH_POWERUP_QUARTERS     = 40000,
+    parameter integer TH_CONVERSION_QUARTERS  = 5600,
+    parameter integer TH_BUS_TIMEOUT_QUARTERS = 400,
+    parameter integer ALS_HALF_PERIOD_LAST    = 49,
+    parameter integer SD_POWERUP_CYCLES       = 1_000_000,
+    parameter integer SD_INIT_HALF_DIV        = 128,
+    parameter integer SD_DATA_HALF_DIV        = 2,
+    parameter integer SCENE_DEBOUNCE_CYCLES   = 50_000_000
 ) (
     input  wire        CLK100MHZ,     // E3   100 MHz
     input  wire        CPU_RESETN,    // C12  复位，低有效
-    input  wire [15:0] SW,            // 16 个拨码开关（阈值设定）
+    input  wire [15:0] SW,            // 16 个拨码开关
     input  wire [4:0]  BTN,           // 5 个按键 {BTNR,BTNL,BTND,BTNU,BTNC}
     output wire [15:0] LED,
     output wire [7:0]  AN,            // 数码管位选，低有效
     output wire [7:0]  SEG,           // 数码管段选，低有效
 
-    // ---------------- Pmod JA：OLED（128×32，SPI）----------------
+    // ---------------- Pmod JA：OLED（128x32，SPI）----------------
     output wire        OLED_CS,
     output wire        OLED_SDIN,
     output wire        OLED_SCLK,
     output wire        OLED_DC,
     output wire        OLED_RES,
 
-    // ---------------- Pmod JB：HYGRO 温湿度（I2C）----------------
+    // ---------------- Pmod JB：HYGRO 温湿度（HDC1080 I2C）----------------
     output wire        HYGRO_SCL,
     inout  wire        HYGRO_SDA,
 
-    // ---------------- Pmod JC：ALS 光照（SPI）----------------
+    // ---------------- Pmod JC：ALS 光照（ADC081S021 SPI）----------------
     output wire        ALS_CS,
     output wire        ALS_SCLK,
     input  wire        ALS_MISO,
 
-    // ---------------- 板载 VGA：12 位色（每通道 4 位）----------------
+    // ---------------- 板载 VGA：12 位色（1280x720@60Hz）----------------
     output wire [3:0]  VGA_R,
     output wire [3:0]  VGA_G,
     output wire [3:0]  VGA_B,
     output wire        VGA_HS,
     output wire        VGA_VS,
 
-    // ---------------- Pmod JD（丝印 JXADC）：自制蜂鸣器模块 ----------------
+    // ---------------- Pmod JD：自制蜂鸣器模块 ----------------
     output wire        BUZZ,
 
-    // ---------------- 板载 USB-UART（串口上报给上位机）----------------
-    output wire        UART_TXD
+    // ---------------- 板载 USB-UART（串口上报）----------------
+    output wire        UART_TXD,
+
+    // ---------------- 板载 microSD (J1 卡槽，SPI 模式) ----------------
+    input  wire        SD_CD,
+    output wire        SD_RESET,
+    output wire        SD_SCK,
+    output wire        SD_MOSI,
+    input  wire        SD_MISO,
+    output wire        SD_CS_N,
+
+    // ---------------- 板载 128 MiB DDR2 (MT47H64M16HR-25E, MIG 约束) ----------------
+    output wire [12:0] ddr2_addr,
+    output wire [2:0]  ddr2_ba,
+    output wire        ddr2_cas_n,
+    output wire [0:0]  ddr2_ck_n,
+    output wire [0:0]  ddr2_ck_p,
+    output wire [0:0]  ddr2_cke,
+    output wire        ddr2_ras_n,
+    output wire        ddr2_we_n,
+    inout  wire [15:0] ddr2_dq,
+    inout  wire [1:0]  ddr2_dqs_n,
+    inout  wire [1:0]  ddr2_dqs_p,
+    output wire [0:0]  ddr2_cs_n,
+    output wire [1:0]  ddr2_dm,
+    output wire [0:0]  ddr2_odt
 );
 
     // ========================================================================
-    // 1. 复位与节拍
+    // 1. 复位、节拍与外部开关/按键两级同步
     // ========================================================================
-    wire rst;
+    wire rst_req;
+    reg  rst = 1'b1;
 
     rst_sync u_rst_sync (
         .clk    (CLK100MHZ),
         .arst_n (CPU_RESETN),
-        .rst    (rst)                 // 高有效、同步释放
+        .rst    (rst_req)
     );
 
-    wire tick_1khz, tick_10hz, tick_1hz;
+    // 同步缓冲一级复位，确保全部下游寄存器与存储器仅见纯同步复位
+    always @(posedge CLK100MHZ)
+        rst <= rst_req;
+
+    wire tick_1khz;
+    wire tick_10hz;
+    wire tick_1hz;
 
     tick_gen #(.CLK_HZ(CLK_HZ)) u_tick_gen (
         .clk       (CLK100MHZ),
@@ -84,25 +109,41 @@ module sys_top #(
         .tick_1hz  (tick_1hz)
     );
 
-    // 按键消抖（10 ms）
+    (* ASYNC_REG = "TRUE" *) reg [4:0]  btn_meta = 5'd0;
+    (* ASYNC_REG = "TRUE" *) reg [4:0]  btn_sync = 5'd0;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] sw_meta  = 16'd0;
+    (* ASYNC_REG = "TRUE" *) reg [15:0] sw_sync  = 16'd0;
+
+    always @(posedge CLK100MHZ) begin
+        btn_meta <= BTN;
+        btn_sync <= btn_meta;
+        sw_meta  <= SW;
+        sw_sync  <= sw_meta;
+    end
+
     wire [4:0] btn_db;
 
     debounce #(.CLK_HZ(CLK_HZ), .MS(10), .WIDTH(5)) u_debounce (
         .clk  (CLK100MHZ),
         .rst  (rst),
-        .din  (BTN),
+        .din  (btn_sync),
         .dout (btn_db)
     );
 
     // ========================================================================
-    // 2. 传感器（成员B 的领地）
+    // 2. 真实传感器驱动（HDC1080 I2C + ADC081S021 SPI）
     // ========================================================================
     wire signed [15:0] th_temp_x10;
     wire        [15:0] th_humi_x10;
     wire        [7:0]  th_status;
     wire               th_valid;
 
-    th_sensor u_th_sensor (
+    th_sensor #(
+        .QUARTER_CYCLES       (TH_QUARTER_CYCLES),
+        .POWERUP_QUARTERS     (TH_POWERUP_QUARTERS),
+        .CONVERSION_QUARTERS  (TH_CONVERSION_QUARTERS),
+        .BUS_TIMEOUT_QUARTERS (TH_BUS_TIMEOUT_QUARTERS)
+    ) u_th_sensor (
         .clk         (CLK100MHZ),
         .rst         (rst),
         .sample_tick (tick_1hz),
@@ -114,12 +155,14 @@ module sys_top #(
         .valid       (th_valid)
     );
 
-    wire        [15:0] ls_lux;
-    wire        [11:0] ls_adc_raw;
-    wire        [7:0]  ls_status;
-    wire               ls_valid;
+    wire [15:0] ls_lux;
+    wire [11:0] ls_adc_raw;
+    wire [7:0]  ls_status;
+    wire        ls_valid;
 
-    light_sensor u_light_sensor (
+    light_sensor #(
+        .HALF_PERIOD_LAST (ALS_HALF_PERIOD_LAST)
+    ) u_light_sensor (
         .clk         (CLK100MHZ),
         .rst         (rst),
         .sample_tick (tick_1hz),
@@ -133,7 +176,7 @@ module sys_top #(
     );
 
     // ========================================================================
-    // 3. 数据快照（显示和报警都读这里，保证同一帧数据一致）
+    // 3. 数据快照
     // ========================================================================
     wire signed [15:0] temp_x10;
     wire        [15:0] humi_x10;
@@ -144,97 +187,243 @@ module sys_top #(
     wire               data_ok;
 
     sensor_snapshot u_snapshot (
-        .clk          (CLK100MHZ),
-        .rst          (rst),
-        .sample_tick  (tick_1hz),
-        .th_temp_x10  (th_temp_x10),
-        .th_humi_x10  (th_humi_x10),
-        .th_status    (th_status),
-        .th_valid     (th_valid),
-        .ls_lux       (ls_lux),
-        .ls_adc_raw   (ls_adc_raw),
-        .ls_status    (ls_status),
-        .ls_valid     (ls_valid),
-        .temp_x10     (temp_x10),
-        .humi_x10     (humi_x10),
-        .lux          (lux),
-        .adc_raw      (adc_raw),
-        .raw_status   (raw_status),
-        .status       (sensor_status),
-        .data_ok      (data_ok)
-    );
-
-    // ========================================================================
-    // 4. 报警判定（组长 + 主程序）
-    // ========================================================================
-    wire [3:0] alarm_level;
-    wire [3:0] alarm_src;
-
-    alarm_ctrl #(
-        .CLK_HZ        (CLK_HZ),
-        .ACTIVE_BUZZER (1)              // 0 = 无源蜂鸣器(方波) / 1 = 有源(电平)
-    ) u_alarm_ctrl (
-        .clk           (CLK100MHZ),
-        .rst           (rst),
-        .sample_tick   (tick_1hz),
-        .temp_x10      (temp_x10),
-        .humi_x10      (humi_x10),
-        .lux           (lux),
-        .sensor_status (sensor_status),
-        .sw            (SW),
-        .btn           (btn_db),
-        .alarm_level   (alarm_level),
-        .alarm_src     (alarm_src),
-        .led           (LED),
-        .buzz          (BUZZ)
-    );
-
-    // ========================================================================
-    // 5. 显示
-    // ========================================================================
-    // 5.1 OLED + 8 位数码管（组长）
-    disp_ctrl u_disp_oled (
         .clk         (CLK100MHZ),
         .rst         (rst),
-        .tick_10hz   (tick_10hz),
-        .tick_1khz   (tick_1khz),
+        .sample_tick (tick_1hz),
+        .th_temp_x10 (th_temp_x10),
+        .th_humi_x10 (th_humi_x10),
+        .th_status   (th_status),
+        .th_valid    (th_valid),
+        .ls_lux      (ls_lux),
+        .ls_adc_raw  (ls_adc_raw),
+        .ls_status   (ls_status),
+        .ls_valid    (ls_valid),
         .temp_x10    (temp_x10),
         .humi_x10    (humi_x10),
         .lux         (lux),
-        .alarm_level (alarm_level),
-        .alarm_src   (alarm_src),
-        .sensor_status(sensor_status),
-        .oled_cs     (OLED_CS),
-        .oled_sdin   (OLED_SDIN),
-        .oled_sclk   (OLED_SCLK),
-        .oled_dc     (OLED_DC),
-        .oled_res    (OLED_RES),
-        .an          (AN),
-        .seg         (SEG)
+        .adc_raw     (adc_raw),
+        .raw_status  (raw_status),
+        .status      (sensor_status),
+        .data_ok     (data_ok)
     );
 
-    // 5.2 VGA 外接显示器（成员C：PR 申请增补 .btn(btn_db) 供 4 方向键控菜单）
-    vga_disp u_disp_vga (
+    // ========================================================================
+    // 4. 报警判定（区间 [MIN, MAX] 模式，保持我方有源蜂鸣器配置 ACTIVE_BUZZER = 1）
+    // ========================================================================
+    wire [3:0]         alarm_level;
+    wire [3:0]         alarm_src;
+    wire [5:0]         alarm_detail;
+
+    wire signed [15:0] cfg_t_min_x10;
+    wire signed [15:0] cfg_t_max_x10;
+    wire        [15:0] cfg_h_min_x10;
+    wire        [15:0] cfg_h_max_x10;
+    wire        [15:0] cfg_l_min;
+    wire        [15:0] cfg_l_max;
+    wire               cfg_buzz_en;
+    wire               cfg_global_mute;
+
+    wire [15:0] alarm_led;
+
+    alarm_ctrl #(
+        .CLK_HZ        (CLK_HZ),
+        .ACTIVE_BUZZER (1)
+    ) u_alarm_ctrl (
+        .clk             (CLK100MHZ),
+        .rst             (rst),
+        .sample_tick     (tick_1hz),
+        .temp_x10        (temp_x10),
+        .humi_x10        (humi_x10),
+        .lux             (lux),
+        .sensor_status   (sensor_status),
+        .sw              (sw_sync),
+        .btn             (btn_db),
+        .t_min_x10       (cfg_t_min_x10),
+        .t_max_x10       (cfg_t_max_x10),
+        .h_min_x10       (cfg_h_min_x10),
+        .h_max_x10       (cfg_h_max_x10),
+        .l_min           (cfg_l_min),
+        .l_max           (cfg_l_max),
+        .cfg_buzz_en     (cfg_buzz_en),
+        .cfg_global_mute (cfg_global_mute),
+        .alarm_level     (alarm_level),
+        .alarm_src       (alarm_src),
+        .alarm_detail    (alarm_detail),
+        .led             (alarm_led),
+        .buzz            (BUZZ)
+    );
+
+    // ========================================================================
+    // 4.5 板载 128 MiB DDR2 帧缓存 + microSD (TF) 多帧动效预加载子系统
+    // ========================================================================
+    wire         clk_200m, clk_200m_locked;
+    ddr2_clk_200m u_ddr2_clk (
+        .clk             (CLK100MHZ),
+        .rst             (rst),
+        .clk_200m        (clk_200m),
+        .clk_200m_locked (clk_200m_locked)
+    );
+
+    wire         home_box_id_sys;
+    wire         ddr_calib_done;
+    wire         ddr_wr_en;
+    wire [26:0]  ddr_wr_addr;
+    wire [127:0] ddr_wr_data;
+    wire         ddr_wr_full;
+    wire         ddr_scene_ready;
+    wire [3:0]   ddr_scene_id;
+    wire         ddr_loading;
+    wire [6:0]   sd_status;
+
+    wire         vga_pix_clk, vga_pix_rst, vga_ddr_rd_en;
+    wire [6:0]   vga_ddr_slot;
+    wire [10:0]  vga_x;
+    wire [9:0]   vga_y, vga_g_bot;
+    wire signed [2:0] vga_ddr_ripple_dx;
+    wire [15:0]  vga_ddr_pix_s2;
+    wire         ddr_vga_underrun;
+
+    ddr2_frame_hub u_ddr2_hub (
+        .sys_clk         (CLK100MHZ),
+        .sys_rst         (rst),
+        .clk_200m        (clk_200m),
+        .clk_200m_locked (clk_200m_locked),
+        .wr_en           (ddr_wr_en),
+        .wr_addr         (ddr_wr_addr),
+        .wr_data         (ddr_wr_data),
+        .wr_full         (ddr_wr_full),
+        .ddr_calib_done  (ddr_calib_done),
+        .pix_clk         (vga_pix_clk),
+        .pix_rst         (vga_pix_rst),
+        .vga_rd_en       (vga_ddr_rd_en),
+        .vga_frame_slot  (vga_ddr_slot),
+        .vga_x           (vga_x),
+        .vga_y           (vga_y),
+        .vga_g_bot       (vga_g_bot),
+        .vga_ripple_dx   (vga_ddr_ripple_dx),
+        .vga_rd_pixel_s2 (vga_ddr_pix_s2),
+        .vga_underrun    (ddr_vga_underrun),
+        .ddr2_addr       (ddr2_addr),
+        .ddr2_ba         (ddr2_ba),
+        .ddr2_cas_n      (ddr2_cas_n),
+        .ddr2_ck_n       (ddr2_ck_n),
+        .ddr2_ck_p       (ddr2_ck_p),
+        .ddr2_cke        (ddr2_cke),
+        .ddr2_ras_n      (ddr2_ras_n),
+        .ddr2_we_n       (ddr2_we_n),
+        .ddr2_dq         (ddr2_dq),
+        .ddr2_dqs_n      (ddr2_dqs_n),
+        .ddr2_dqs_p      (ddr2_dqs_p),
+        .ddr2_cs_n       (ddr2_cs_n),
+        .ddr2_dm         (ddr2_dm),
+        .ddr2_odt        (ddr2_odt)
+    );
+
+    env_storage #(
+        .CLK_HZ                (CLK_HZ),
+        .SD_POWERUP_CYCLES     (SD_POWERUP_CYCLES),
+        .SD_INIT_HALF_DIV      (SD_INIT_HALF_DIV),
+        .SD_DATA_HALF_DIV      (SD_DATA_HALF_DIV),
+        .SCENE_DEBOUNCE_CYCLES (SCENE_DEBOUNCE_CYCLES)
+    ) u_storage (
+        .clk             (CLK100MHZ),
+        .rst             (rst),
+        .sample_tick     (tick_1hz),
+        .slow_spi        (sw_sync[12]),
+        .ddr_calib_done  (ddr_calib_done),
+        .sd_cd_n         (SD_CD),
+        .sd_miso         (SD_MISO),
+        .sd_cs_n         (SD_CS_N),
+        .sd_sck          (SD_SCK),
+        .sd_mosi         (SD_MOSI),
+        .sd_reset        (SD_RESET),
+        .temp_x10        (temp_x10),
+        .humi_x10        (humi_x10),
+        .lux             (lux),
+        .adc_raw         (adc_raw),
+        .sensor_status   (sensor_status),
+        .data_ok         (data_ok),
+        .alarm_level     (alarm_level),
+        .alarm_src       (alarm_src),
+        .alarm_detail    (alarm_detail),
+        .home_box_id     (home_box_id_sys),
+        .ddr_wr_en       (ddr_wr_en),
+        .ddr_wr_addr     (ddr_wr_addr),
+        .ddr_wr_data     (ddr_wr_data),
+        .ddr_scene_ready (ddr_scene_ready),
+        .ddr_scene_id    (ddr_scene_id),
+        .ddr_loading     (ddr_loading),
+        .status_led      (sd_status)
+    );
+
+    // LED[8:0] 保留报警/蜂鸣指示；LED[15:9] 复用为 SD 状态指示
+    assign LED = {sd_status, alarm_led[8:0]};
+
+    // ========================================================================
+    // 5. 显示（OLED + 8 位数码管 / 720p VGA）
+    // ========================================================================
+    disp_ctrl u_disp_oled (
         .clk           (CLK100MHZ),
         .rst           (rst),
+        .tick_10hz     (tick_10hz),
+        .tick_1khz     (tick_1khz),
         .temp_x10      (temp_x10),
         .humi_x10      (humi_x10),
         .lux           (lux),
         .alarm_level   (alarm_level),
         .alarm_src     (alarm_src),
         .sensor_status (sensor_status),
-        .sw            (SW),
-        .btn           (btn_db),
-        .vga_r         (VGA_R),
-        .vga_g         (VGA_G),
-        .vga_b         (VGA_B),
-        .vga_hs        (VGA_HS),
-        .vga_vs        (VGA_VS)
+        .oled_cs       (OLED_CS),
+        .oled_sdin     (OLED_SDIN),
+        .oled_sclk     (OLED_SCLK),
+        .oled_dc       (OLED_DC),
+        .oled_res      (OLED_RES),
+        .an            (AN),
+        .seg           (SEG)
+    );
+
+    vga_disp u_disp_vga (
+        .clk             (CLK100MHZ),
+        .rst             (rst),
+        .temp_x10        (temp_x10),
+        .humi_x10        (humi_x10),
+        .lux             (lux),
+        .alarm_level     (alarm_level),
+        .alarm_src       (alarm_src),
+        .alarm_detail    (alarm_detail),
+        .sensor_status   (sensor_status),
+        .sw              (sw_sync),
+        .btn             (btn_db),
+        .ddr_scene_ready (ddr_scene_ready),
+        .ddr_scene_id    (ddr_scene_id),
+        .ddr_loading     (ddr_loading),
+        .vga_pix_clk     (vga_pix_clk),
+        .vga_pix_rst     (vga_pix_rst),
+        .vga_ddr_rd_en   (vga_ddr_rd_en),
+        .vga_ddr_slot    (vga_ddr_slot),
+        .vga_x           (vga_x),
+        .vga_y           (vga_y),
+        .vga_g_bot       (vga_g_bot),
+        .vga_ddr_ripple_dx (vga_ddr_ripple_dx),
+        .vga_ddr_pix_s2  (vga_ddr_pix_s2),
+        .t_min_x10       (cfg_t_min_x10),
+        .t_max_x10       (cfg_t_max_x10),
+        .h_min_x10       (cfg_h_min_x10),
+        .h_max_x10       (cfg_h_max_x10),
+        .l_min           (cfg_l_min),
+        .l_max           (cfg_l_max),
+        .cfg_buzz_en     (cfg_buzz_en),
+        .cfg_global_mute (cfg_global_mute),
+        .home_box_id_out (home_box_id_sys),
+        .vga_r           (VGA_R),
+        .vga_g           (VGA_G),
+        .vga_b           (VGA_B),
+        .vga_hs          (VGA_HS),
+        .vga_vs          (VGA_VS)
     );
 
     // ========================================================================
-    // 6. 串口上报（每 100 ms 一行，给上位机 / 串口助手）
-    //    115200 8N1，走板载 FTDI 的 UART 通道（和 JTAG 共用一根 USB 线）
+    // 6. 串口上报（115200 8N1，每 100 ms 一帧）
     // ========================================================================
     report_tx #(
         .CLK_HZ (CLK_HZ),
@@ -252,3 +441,5 @@ module sys_top #(
     );
 
 endmodule
+
+`default_nettype wire

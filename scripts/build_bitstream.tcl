@@ -24,7 +24,57 @@ if {![file exists $proj_file]} {
     exit 1
 }
 
+set threads_hook [file join $script_dir vivado_max_threads.tcl]
+source $threads_hook
 open_project $proj_file
+
+# ---------------------------------------------------------------------------
+# 增量同步 RTL / .mem / .xdc（复用既有 mig_ddr2 OOC 缓存，不重建工程）
+# ---------------------------------------------------------------------------
+proc collect_glob {dir pattern} {
+    set result {}
+    if {![file isdirectory $dir]} { return $result }
+    foreach f [lsort [glob -nocomplain -directory $dir -types f $pattern]] {
+        lappend result $f
+    }
+    foreach sub [lsort [glob -nocomplain -directory $dir -types d *]] {
+        set result [concat $result [collect_glob $sub $pattern]]
+    }
+    return $result
+}
+
+set existing_files {}
+foreach f [get_files -quiet] {
+    lappend existing_files [string tolower [file normalize $f]]
+}
+
+set sync_src {}
+foreach f [lsort [glob -nocomplain [file join $root_dir top *.v]]] {
+    if {[string match "*_tb.v" [file tail $f]]} continue
+    lappend sync_src $f
+}
+foreach f [lsort [glob -nocomplain [file join $root_dir common *.v]]] {
+    lappend sync_src $f
+}
+foreach d [lsort [glob -nocomplain -type d [file join $root_dir modules *]]] {
+    set sync_src [concat $sync_src [collect_glob [file join $d rtl] *.v]]
+    set sync_src [concat $sync_src [collect_glob [file join $d rtl] *.mem]]
+    set sync_src [concat $sync_src [collect_glob [file join $d assets] *.mem]]
+}
+set added_cnt 0
+foreach f $sync_src {
+    set nf [string tolower [file normalize $f]]
+    if {[lsearch -exact $existing_files $nf] < 0} {
+        add_files -norecurse $f
+        puts "INFO: added new source: $f"
+        incr added_cnt
+    }
+}
+puts "INFO: incremental source sync complete (+$added_cnt new files)"
+
+# 把多线程钩子注入 synth_1 / impl_1 子进程（解决 launch_runs 子进程回退 2 线程问题）
+set_property STEPS.SYNTH_DESIGN.TCL.PRE $threads_hook [get_runs synth_1]
+set_property STEPS.INIT_DESIGN.TCL.PRE  $threads_hook [get_runs impl_1]
 
 # ---------------------------------------------------------------------------
 # 顶层自检（关键！）
@@ -52,7 +102,7 @@ if {$cur_top ne "sys_top"} {
 # 综合
 # ---------------------------------------------------------------------------
 reset_run synth_1
-launch_runs synth_1 -jobs 4
+launch_runs synth_1 -jobs 24
 wait_on_run synth_1
 set synth_status [get_property STATUS [get_runs synth_1]]
 puts "INFO: synth status = $synth_status"
@@ -65,7 +115,7 @@ if {[string first "Complete" $synth_status] < 0} {
 # 实现 + bit
 # ---------------------------------------------------------------------------
 reset_run impl_1
-launch_runs impl_1 -to_step write_bitstream -jobs 4
+launch_runs impl_1 -to_step write_bitstream -jobs 24
 wait_on_run impl_1
 set impl_status [get_property STATUS [get_runs impl_1]]
 puts "INFO: impl status = $impl_status"
@@ -75,7 +125,7 @@ if {[string first "Complete" $impl_status] < 0} {
 }
 
 # ---------------------------------------------------------------------------
-# 时序检查 + 报告
+# 时序 / 资源 / CDC / DRC 审计报告
 # ---------------------------------------------------------------------------
 file mkdir [file join $root_dir reports]
 open_run impl_1
@@ -86,6 +136,8 @@ catch { set whs [get_property STATS.WHS [get_runs impl_1]] }
 puts "INFO: timing WNS = $wns ns, WHS = $whs ns"
 report_utilization        -file [file join $root_dir reports utilization.rpt]
 report_timing_summary     -file [file join $root_dir reports timing_summary.rpt]
+report_cdc -details       -file [file join $root_dir reports cdc.rpt]
+report_drc                -file [file join $root_dir reports drc.rpt]
 close_design
 
 # ---------------------------------------------------------------------------

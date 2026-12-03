@@ -1,9 +1,5 @@
 // ============================================================================
-//  modules/m_alarm/sim/tb_alarm.v —— 报警判定单元仿真
-//
-//  覆盖 4 种判定：正常 / 注意 / 警告（超阈值）/ 严重（传感器故障），
-//  外加蜂鸣器门控（SW[10] 使能、SW[11] 静音）和 LED 映射。
-//  check() 消息用英文（中文压进 reg 向量会变乱码）。
+//  modules/m_alarm/sim/tb_alarm.v —— 区间报警判定单元仿真
 // ============================================================================
 `timescale 1ns / 1ps
 
@@ -15,32 +11,51 @@ module tb_alarm;
     reg rst          = 1'b1;
     reg sample_tick  = 1'b0;
 
-    reg signed [15:0] temp_x10      = 16'sd0;
-    reg        [15:0] humi_x10      = 16'd0;
-    reg        [15:0] lux           = 16'd0;
-    reg        [7:0]  sensor_status = 8'b0000_0011;   // th_ok=1 ls_ok=1
-    reg        [15:0] sw            = 16'h0000;
-    reg        [4:0]  btn           = 5'b00000;
+    reg signed [15:0] temp_x10        = 16'sd250;
+    reg        [15:0] humi_x10        = 16'd550;
+    reg        [15:0] lux             = 16'd320;
+    reg        [7:0]  sensor_status   = 8'b0000_0011;
+    reg        [15:0] sw              = 16'h0000;
+    reg        [4:0]  btn             = 5'b00000;
+
+    reg signed [15:0] t_min_x10       = 16'sd180;
+    reg signed [15:0] t_max_x10       = 16'sd300;
+    reg        [15:0] h_min_x10       = 16'd350;
+    reg        [15:0] h_max_x10       = 16'd750;
+    reg        [15:0] l_min           = 16'd80;
+    reg        [15:0] l_max           = 16'd650;
+    reg               cfg_buzz_en     = 1'b0;
+    reg               cfg_global_mute = 1'b0;
 
     wire [3:0]  alarm_level;
     wire [3:0]  alarm_src;
+    wire [5:0]  alarm_detail;
     wire [15:0] led;
     wire        buzz;
 
     alarm_ctrl dut (
-        .clk           (clk),
-        .rst           (rst),
-        .sample_tick   (sample_tick),
-        .temp_x10      (temp_x10),
-        .humi_x10      (humi_x10),
-        .lux           (lux),
-        .sensor_status (sensor_status),
-        .sw            (sw),
-        .btn           (btn),
-        .alarm_level   (alarm_level),
-        .alarm_src     (alarm_src),
-        .led           (led),
-        .buzz          (buzz)
+        .clk             (clk),
+        .rst             (rst),
+        .sample_tick     (sample_tick),
+        .temp_x10        (temp_x10),
+        .humi_x10        (humi_x10),
+        .lux             (lux),
+        .sensor_status   (sensor_status),
+        .sw              (sw),
+        .btn             (btn),
+        .t_min_x10       (t_min_x10),
+        .t_max_x10       (t_max_x10),
+        .h_min_x10       (h_min_x10),
+        .h_max_x10       (h_max_x10),
+        .l_min           (l_min),
+        .l_max           (l_max),
+        .cfg_buzz_en     (cfg_buzz_en),
+        .cfg_global_mute (cfg_global_mute),
+        .alarm_level     (alarm_level),
+        .alarm_src       (alarm_src),
+        .alarm_detail    (alarm_detail),
+        .led             (led),
+        .buzz            (buzz)
     );
 
     integer errors       = 0;
@@ -65,7 +80,6 @@ module tb_alarm;
         end
     endtask
 
-    // 打一个采样节拍，让报警模块更新一次判定
     task do_tick;
         begin
             @(negedge clk); sample_tick = 1'b1;
@@ -76,7 +90,7 @@ module tb_alarm;
 
     initial begin
         $display("=====================================================");
-        $display(" tb_alarm : 报警判定");
+        $display(" tb_alarm : [MIN, MAX] interval alarm verification");
         $display("=====================================================");
 
         repeat (5) @(posedge clk);
@@ -84,51 +98,62 @@ module tb_alarm;
         repeat (5) @(posedge clk);
         check("reset -> level 0", alarm_level == 4'd0);
 
-        // --- 1: 一切正常（25.0C / 50.0% / 500lux）---
-        // 阈值：SW[3:0]=D → 温度上限 46.0C；SW[7:4]=F → 湿度上限 115%
-        sw       = 16'h00FD;
+        // 1) 区间舒适 (25.0 C / 55.0 % / 320 lx)
+        do_tick;
+        check("in range -> level 0",      alarm_level == 4'd0);
+        check("in range -> detail 0",     alarm_detail == 6'd0);
+        check("in range -> buzz quiet",   buzz == 1'b0);
+
+        // 2) 接近下限注意区 (19.0 C 距 18.0 C < 2.0 C)
+        temp_x10 = 16'sd190;
+        do_tick;
+        check("near T_MIN -> level 1",    alarm_level == 4'd1);
+
+        // 3) 低温越限 (15.0 C < 18.0 C -> t_low = detail[1])
+        temp_x10 = 16'sd150;
+        do_tick;
+        check("T_LOW -> level 2",         alarm_level == 4'd2);
+        check("T_LOW -> src bit0",        alarm_src == 4'b0001);
+        check("T_LOW -> detail[1]",       alarm_detail == 6'b000010);
+
+        // 4) 高温越限 (34.0 C > 30.0 C -> t_high = detail[0])
+        temp_x10 = 16'sd340;
+        do_tick;
+        check("T_HIGH -> detail[0]",      alarm_detail == 6'b000001);
+
+        // 5) 过干 + 过亮 (humi=20.0%, lux=800 -> h_low=detail[3], l_high=detail[4])
         temp_x10 = 16'sd250;
-        humi_x10 = 16'd500;
-        lux      = 16'd500;
+        humi_x10 = 16'd200;
+        lux      = 16'd800;
         do_tick;
-        check("normal -> level 0",   alarm_level == 4'd0);
-        check("normal -> src 0",     alarm_src == 4'b0000);
-        check("normal -> buzz quiet", buzz == 1'b0);
+        check("H_LOW+L_HIGH -> level 2",  alarm_level == 4'd2);
+        check("H_LOW+L_HIGH -> detail",   alarm_detail == 6'b011000);
+        check("H_LOW+L_HIGH -> src",      alarm_src == 4'b0110);
 
-        // --- 2: 超温（上限 46C，实测 48C）---
-        temp_x10 = 16'sd480;
+        // 6) 传感器故障优先 (level 3, detail 归 0)
+        humi_x10      = 16'd550;
+        lux           = 16'd320;
+        sensor_status = 8'b0000_0010;
         do_tick;
-        check("over temp -> level 2",  alarm_level == 4'd2);
-        check("over temp -> src bit0", alarm_src == 4'b0001);
+        check("fault -> level 3",         alarm_level == 4'd3);
+        check("fault -> src bit3",        alarm_src == 4'b1000);
+        check("fault -> detail 0",        alarm_detail == 6'd0);
 
-        // --- 3: 接近阈值（44.5C，离上限 1.5C）---
-        temp_x10 = 16'sd445;
-        do_tick;
-        check("near limit -> level 1", alarm_level == 4'd1);
-
-        // --- 4: 传感器故障优先（th_ok=0）---
-        temp_x10      = 16'sd250;
-        sensor_status = 8'b0000_0010;      // th_ok=0, ls_ok=1
-        do_tick;
-        check("sensor fault -> level 3",  alarm_level == 4'd3);
-        check("sensor fault -> src bit3", alarm_src == 4'b1000);
-
-        // --- 5: 蜂鸣器门控 ---
+        // 7) 蜂鸣器门控 (cfg_buzz_en / cfg_global_mute)
         sensor_status = 8'b0000_0011;
-        temp_x10      = 16'sd480;          // 回到超温（等级 2）
-        sw            = 16'h04FD;          // SW[10]=1 允许蜂鸣
+        temp_x10      = 16'sd340;
+        humi_x10      = 16'd550;
+        lux           = 16'd320;
+        cfg_buzz_en   = 1'b1;
         do_tick;
-        check("level2 + buzz on -> LED[8]=1", led[8] == 1'b1);
-
-        // 等两个半周期（2 kHz → 半周期 25000 个时钟），确认真的在翻转
+        check("buzz enabled -> LED[8]=1", led[8] == 1'b1);
         repeat (60000) @(posedge clk);
-        check("buzz toggling when enabled", buzz_toggles > 0);
+        check("passive buzz toggling",    buzz_toggles > 0);
 
-        sw = 16'h0CFD;                     // SW[11]=1 静音
-        do_tick;
+        cfg_global_mute = 1'b1;
         repeat (10) @(posedge clk);
-        check("muted -> LED[8]=0", led[8] == 1'b0);
-        check("muted -> buzz low", buzz == 1'b0);
+        check("muted -> LED[8]=0",        led[8] == 1'b0);
+        check("muted -> buzz low",        buzz == 1'b0);
 
         $display("=====================================================");
         if (errors == 0)
@@ -140,7 +165,7 @@ module tb_alarm;
     end
 
     initial begin
-        #1_000_000;
+        #2_000_000;
         $display("==== ALARM TEST TIMEOUT ====");
         $finish;
     end

@@ -1,13 +1,5 @@
 // ============================================================================
-//  modules/m_sensor_light/sim/tb_light_sensor.v —— 光照模块单元仿真（模板）
-//
-//  空壳阶段验证接口语义（valid / 数值更新 / CS、SCLK 空闲电平）。
-//  成员B 实现真驱动后，建议在本文件里加一个 ADCS7476 行为模型：
-//      reg [11:0] adc_model = 12'd2048;
-//      在 CS 低期间每个 SCLK 上升沿把 adc_model 逐位送到 als_miso，
-//  然后检查 adc_raw 是否等于 adc_model（这就是"抓字节"式验证）。
-//
-//  注意：check() 的消息用英文（中文压进 reg 向量会变乱码）。
+//  modules/m_sensor_light/sim/tb_light_sensor.v —— ADC081S021 SPI 光照驱动仿真
 // ============================================================================
 `timescale 1ns / 1ps
 
@@ -16,9 +8,10 @@ module tb_light_sensor;
     reg clk = 1'b0;
     always #5 clk = ~clk;
 
-    reg  rst         = 1'b1;
-    reg  sample_tick = 1'b0;
-    reg  als_miso    = 1'b0;
+    reg        rst            = 1'b1;
+    reg        sample_tick    = 1'b0;
+    reg  [7:0] adc_sample     = 8'd124; // lux_table[124] = 320 lux
+    reg        inject_bad_pad = 1'b0;
 
     wire        als_cs;
     wire        als_sclk;
@@ -27,7 +20,25 @@ module tb_light_sensor;
     wire [7:0]  status;
     wire        valid;
 
-    light_sensor dut (
+    // ADC081S021 behavioral SPI Mode 3 slave (changes on falling SCLK)
+    reg [15:0] shift_out = 16'd0;
+    reg        als_miso  = 1'b0;
+
+    always @(negedge als_cs) begin
+        shift_out = {inject_bad_pad, 2'b00, adc_sample, 5'b00000};
+        als_miso  = shift_out[15];
+    end
+
+    always @(negedge als_sclk) begin
+        if (!als_cs) begin
+            als_miso  <= shift_out[15];
+            shift_out <= {shift_out[14:0], 1'b0};
+        end
+    end
+
+    light_sensor #(
+        .HALF_PERIOD_LAST (4)
+    ) dut (
         .clk         (clk),
         .rst         (rst),
         .sample_tick (sample_tick),
@@ -59,30 +70,58 @@ module tb_light_sensor;
         end
     endtask
 
-    integer i;
+    task pulse_sample;
+        begin
+            @(negedge clk); sample_tick = 1'b1;
+            @(negedge clk); sample_tick = 1'b0;
+        end
+    endtask
 
     initial begin
         $display("=====================================================");
-        $display(" tb_light_sensor : 光照模块（空壳接口语义）");
+        $display(" tb_light_sensor : ADC081S021 SPI driver verification");
         $display("=====================================================");
 
         repeat (5) @(posedge clk);
+        check("CS idle high",         als_cs == 1'b1);
+        check("SCLK idle high (M3)",  als_sclk == 1'b1);
+        check("reset status ST_BUSY", status == 8'h08);
         rst = 1'b0;
         repeat (5) @(posedge clk);
 
-        check("CS idle high",   als_cs == 1'b1);
-        check("SCLK idle low",  als_sclk == 1'b0);
+        // 1) First sample_tick runs warmup discard + valid conversion
+        pulse_sample;
+        repeat (600) @(posedge clk);
+        check("valid pulse #1",       valid_cnt == 1);
+        check("adc_raw == 124",       adc_raw == 12'd124);
+        check("lux == 320",           lux == 16'd320);
+        check("status == 0x01",       status == 8'h01);
 
-        for (i = 0; i < 3; i = i + 1) begin
-            @(negedge clk); sample_tick = 1'b1;
-            @(negedge clk); sample_tick = 1'b0;
-            repeat (4) @(posedge clk);
-        end
+        // 2) Second sample: max code 255 -> 657 lux
+        adc_sample = 8'd255;
+        pulse_sample;
+        repeat (400) @(posedge clk);
+        check("valid pulse #2",       valid_cnt == 2);
+        check("adc_raw == 255",       adc_raw == 12'd255);
+        check("lux == 657",           lux == 16'd657);
 
-        check("lux = 320",      lux == 16'd320);
-        check("adc_raw = 0",    adc_raw == 12'd0);
-        check("status = 0",     status == 8'h01);
-        check("valid pulse x3", valid_cnt == 3);
+        // 3) Bad padding bit -> ST_NACK, keeps old reading
+        inject_bad_pad = 1'b1;
+        adc_sample     = 8'd64;
+        pulse_sample;
+        repeat (400) @(posedge clk);
+        check("bad pad sets status[1]", status[1] == 1'b1);
+        check("bad pad keeps lux 657",  lux == 16'd657);
+        check("bad pad no valid",       valid_cnt == 2);
+
+        // 4) Recovery
+        inject_bad_pad = 1'b0;
+        adc_sample     = 8'd64;
+        pulse_sample;
+        repeat (400) @(posedge clk);
+        check("recovered valid #3",   valid_cnt == 3);
+        check("recovered lux == 165", lux == 16'd165);
+        check("recovered status 01",  status == 8'h01);
 
         $display("=====================================================");
         if (errors == 0)

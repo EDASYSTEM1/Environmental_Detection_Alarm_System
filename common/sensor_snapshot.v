@@ -3,12 +3,14 @@
 //
 //  为什么要有它：
 //    两个传感器各自在"采完那一刻"更新数值，而 OLED / VGA / 报警是异步在跑的。
-//    如果直接让它们去读传感器的寄存器，就会出现"显示到一半数值变了"的撕裂。
 //    这里把两路数据在 valid 那拍锁存住，下游一律读这个快照 → 数据永远稳定。
 //
-//  另外它还负责"数据新鲜度"：连续 STALE_TICKS 个采样周期没收到 valid，
-//    就判为 stale（传感器掉线），报警模块据此报"传感器故障"。
+//  状态同步修复：
+//    th_ok 与 ls_ok 每拍实时跟随 *_status[3:0] == 4'b0001，避免首帧同拍
+//    valid/status[0] 晚 1 秒就绪，也保证传感器掉线/NACK 时立刻拉低 ok。
 // ============================================================================
+`default_nettype none
+
 module sensor_snapshot #(
     parameter integer STALE_TICKS = 3          // 连续几拍没数据就判掉线
 ) (
@@ -48,7 +50,7 @@ module sensor_snapshot #(
             humi_x10   <= 16'd0;
             lux        <= 16'd0;
             adc_raw    <= 12'd0;
-            raw_status <= 8'h0;
+            raw_status <= 8'h00;
             th_ok      <= 1'b0;
             ls_ok      <= 1'b0;
             th_stale   <= 1'b1;      // 上电还没有数据，先当掉线
@@ -57,24 +59,24 @@ module sensor_snapshot #(
             ls_miss    <= 8'd0;
         end else begin
             // ---------------- 温湿度通道 ----------------
+            raw_status[7:4] <= th_status[3:0];
+            th_ok           <= (th_status[3:0] == 4'b0001);
             if (th_valid) begin
-                temp_x10   <= th_temp_x10;
-                humi_x10   <= th_humi_x10;
-                raw_status[7:4] <= th_status[3:0];
-                th_ok      <= (th_status[3:0] == 4'b0001);   // bit0=VALID 才算正常（v1.3 语义）
-                th_miss    <= 8'd0;
+                temp_x10 <= th_temp_x10;
+                humi_x10 <= th_humi_x10;
+                th_miss  <= 8'd0;
             end else if (sample_tick) begin
                 if (th_miss < STALE_TICKS)
                     th_miss <= th_miss + 8'd1;
             end
 
             // ---------------- 光照通道 ----------------
+            raw_status[3:0] <= ls_status[3:0];
+            ls_ok           <= (ls_status[3:0] == 4'b0001);
             if (ls_valid) begin
-                lux        <= ls_lux;
-                adc_raw    <= ls_adc_raw;
-                raw_status[3:0] <= ls_status[3:0];
-                ls_ok      <= (ls_status[3:0] == 4'b0001);   // bit0=VALID 才算正常（v1.3 语义）
-                ls_miss    <= 8'd0;
+                lux     <= ls_lux;
+                adc_raw <= ls_adc_raw;
+                ls_miss <= 8'd0;
             end else if (sample_tick) begin
                 if (ls_miss < STALE_TICKS)
                     ls_miss <= ls_miss + 8'd1;
@@ -91,3 +93,5 @@ module sensor_snapshot #(
     assign data_ok = th_ok & ls_ok & ~th_stale & ~ls_stale;
 
 endmodule
+
+`default_nettype wire

@@ -158,6 +158,16 @@ set_property -dict { PACKAGE_PIN H4   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
 set_property -dict { PACKAGE_PIN D4    IOSTANDARD LVCMOS33 } [get_ports { UART_TXD }]
 
 ## ============================================================================
+##  板载 microSD (J1 卡槽，SPI 模式)：SD_RESET 低有效供电，SD_CD 低有效插卡检测
+## ============================================================================
+set_property -dict { PACKAGE_PIN A1    IOSTANDARD LVCMOS33 } [get_ports { SD_CD }]
+set_property -dict { PACKAGE_PIN E2    IOSTANDARD LVCMOS33 } [get_ports { SD_RESET }]
+set_property -dict { PACKAGE_PIN B1    IOSTANDARD LVCMOS33 } [get_ports { SD_SCK }]
+set_property -dict { PACKAGE_PIN C1    IOSTANDARD LVCMOS33 } [get_ports { SD_MOSI }]
+set_property -dict { PACKAGE_PIN C2    IOSTANDARD LVCMOS33 } [get_ports { SD_MISO }]
+set_property -dict { PACKAGE_PIN D2    IOSTANDARD LVCMOS33 } [get_ports { SD_CS_N }]
+
+## ============================================================================
 ##  Bitstream 配置属性（板载 QSPI Flash：S25FL128S 16 MiB，Quad-SPI x4）
 ## ============================================================================
 set_property CONFIG_VOLTAGE 3.3 [current_design]

@@ -9,7 +9,7 @@ module sys_tb;
     always #5 clk = ~clk;
 
     reg         arst_n = 1'b0;
-    reg  [15:0] sw     = 16'h0000; // 上电：BUZZ OFF, MUTE OFF, DARK
+    reg  [15:0] sw     = 16'h0400; // 上电：SW[10]=1 (BUZZ ON), MUTE OFF, DARK（验证冷启动零误报）
     reg  [4:0]  btn    = 5'b00000; // {BTNR, BTNL, BTND, BTNU, BTNC}
 
     wire [15:0] led;
@@ -20,6 +20,7 @@ module sys_tb;
     wire [3:0]  vga_r, vga_g, vga_b;
     wire        vga_hs, vga_vs;
     wire        buzz;
+    wire        aud_pwm, aud_sd;
     wire        uart_txd;
     reg         sd_cd   = 1'b1; // 无卡状态（高电平未插卡，验证无卡兜底与 LED[15:9]=0）
     reg         sd_miso = 1'b1;
@@ -70,11 +71,25 @@ module sys_tb;
     reg     uart_q       = 1'b1;
     reg     hs_q         = 1'b0;
 
+    // 阶段 11A-2：冷启动全程监听（SW[10]=1 下零 L3 误报、零假 voice_play、零 was_high_alarm）
+    reg     cold_monitor_en    = 1'b1;
+    reg     cold_fault_seen    = 1'b0;
+    reg     cold_voice_seen    = 1'b0;
+    reg     cold_was_high_seen = 1'b0;
+
     always @(posedge clk) begin
         uart_q <= uart_txd;
         if (uart_txd != uart_q) uart_toggles = uart_toggles + 1;
         hs_q <= vga_hs;
         if (vga_hs != hs_q) hs_toggles = hs_toggles + 1;
+        if (!dut.rst && cold_monitor_en) begin
+            if (dut.alarm_level == 4'd3)
+                cold_fault_seen <= 1'b1;
+            if (dut.voice_play)
+                cold_voice_seen <= 1'b1;
+            if (dut.u_alarm_ctrl.u_audio_sched.was_high_alarm)
+                cold_was_high_seen <= 1'b1;
+        end
     end
 
     sys_top #(
@@ -112,6 +127,8 @@ module sys_tb;
         .VGA_HS    (vga_hs),
         .VGA_VS    (vga_vs),
         .BUZZ      (buzz),
+        .AUD_PWM   (aud_pwm),
+        .AUD_SD    (aud_sd),
         .UART_TXD  (uart_txd),
         .SD_CD     (sd_cd),
         .SD_RESET  (sd_reset),
@@ -171,10 +188,27 @@ module sys_tb;
         repeat (10) @(posedge clk);
         check("rst released",            dut.rst == 1'b0);
 
-        for (i = 0; i < 4; i = i + 1) begin
+        // 0) 阶段 11A-2：首个 tick_1hz 到来前即已完成自动首采就绪
+        @(posedge dut.tick_1hz);
+        check("early ready before 1st tick_1hz", dut.data_ok == 1'b1);
+        check("early temp 25.3C",                dut.temp_x10 == 16'sd253);
+        check("early humi 55.0%",                dut.humi_x10 == 16'd550);
+        check("early lux 320lx",                 dut.lux == 16'd320);
+        repeat (10) @(posedge clk);
+
+        for (i = 1; i < 4; i = i + 1) begin
             @(posedge dut.tick_1hz);
             repeat (10) @(posedge clk);
         end
+
+        cold_monitor_en = 1'b0;
+        check("cold boot zero L3 fault",       cold_fault_seen == 1'b0);
+        check("cold boot zero voice_play",     cold_voice_seen == 1'b0);
+        check("cold boot zero was_high_alarm", cold_was_high_seen == 1'b0);
+
+        // 关闭 SW[10] 以延续既有静音/开蜂鸣对比测试
+        sw[10] = 1'b0;
+        repeat (10) @(posedge clk);
 
         // 1) 默认安全区间 [18~30C, 35~75%, 80~650lx] 下，25.3C/55.0%/320lx 应为正常
         check("temp snapshot 25.3C",     dut.temp_x10 == 16'sd253);

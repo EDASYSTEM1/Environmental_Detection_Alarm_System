@@ -20,7 +20,7 @@ module vga_actuator_ctrl (
     input  wire        [15:0] h_min_x10,
     input  wire        [15:0] l_min,
     input  wire        [5:0]  alarm_detail,      // {l_low, l_high, h_low, h_high, t_low, t_high}
-    input  wire               sensor_fault,
+    input  wire        [2:0]  fault_detail,      // {lux_fault, humi_fault, temp_fault}
     input  wire               auto_react_master,
     input  wire        [1:0]  led_mode,          // 0=AUTO, 1=ON, 2=OFF
     input  wire        [1:0]  fan_mode,          // 0=AUTO, 1=ON, 2=OFF
@@ -41,11 +41,11 @@ module vga_actuator_ctrl (
                      MODE_ON   = 2'd1,
                      MODE_OFF  = 2'd2;
 
-    wire t_high = !sensor_fault && alarm_detail[0];
-    wire h_high = !sensor_fault && alarm_detail[2];
-    wire h_low  = !sensor_fault && alarm_detail[3];
-    wire l_high = !sensor_fault && alarm_detail[4];
-    wire l_low  = !sensor_fault && alarm_detail[5];
+    wire t_high = !fault_detail[0] && alarm_detail[0];
+    wire h_high = !fault_detail[1] && alarm_detail[2];
+    wire h_low  = !fault_detail[1] && alarm_detail[3];
+    wire l_high = !fault_detail[2] && alarm_detail[4];
+    wire l_low  = !fault_detail[2] && alarm_detail[5];
 
     // ---- 比例联动无除法计算 ----
     // LED: 45 + (l_min - lux) * 11 / 16 (≈ 0.6875 ≈ 0.7)，钳位 [45, 100]

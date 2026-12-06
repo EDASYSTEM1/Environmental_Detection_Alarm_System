@@ -11,7 +11,8 @@
 `default_nettype none
 
 module light_sensor #(
-    parameter integer HALF_PERIOD_LAST = 49   // 50 * 10 ns = 500 ns -> 1 MHz SCLK
+    parameter integer HALF_PERIOD_LAST = 49,  // 50 * 10 ns = 500 ns -> 1 MHz SCLK
+    parameter integer AUTO_INIT_SAMPLE = 0    // 1 = 上电复位释放后自动发起首帧采集
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -68,30 +69,33 @@ module light_sensor #(
     reg       bad_padding;
     reg       cs_n;
     reg       sclk;
+    reg       init_pending;
 
     assign als_cs   = cs_n;
     assign als_sclk = sclk;
 
     always @(posedge clk) begin
         if (rst) begin
-            state       <= IDLE;
-            divider     <= 6'd0;
-            bit_index   <= 4'd0;
-            sample_bits <= 8'd0;
-            bad_padding <= 1'b0;
-            cs_n        <= 1'b1;
-            sclk        <= 1'b1;
-            adc_raw     <= 12'd0;
-            lux         <= 16'd0;
-            status      <= 8'h08;   // ST_BUSY until power-up conversion completes
-            valid       <= 1'b0;
+            state        <= IDLE;
+            divider      <= 6'd0;
+            bit_index    <= 4'd0;
+            sample_bits  <= 8'd0;
+            bad_padding  <= 1'b0;
+            cs_n         <= 1'b1;
+            sclk         <= 1'b1;
+            init_pending <= (AUTO_INIT_SAMPLE != 0) ? 1'b1 : 1'b0;
+            adc_raw      <= 12'd0;
+            lux          <= 16'd0;
+            status       <= 8'h08;   // ST_BUSY until power-up conversion completes
+            valid        <= 1'b0;
         end else begin
             valid <= 1'b0;
             case (state)
                 IDLE: begin
-                    if (sample_tick) begin
-                        cs_n  <= 1'b0;
-                        state <= TRANSFER;
+                    if (sample_tick || init_pending) begin
+                        init_pending <= 1'b0;
+                        cs_n         <= 1'b0;
+                        state        <= TRANSFER;
                     end
                 end
 

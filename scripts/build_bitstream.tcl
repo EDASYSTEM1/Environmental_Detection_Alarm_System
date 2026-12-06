@@ -86,9 +86,9 @@ set_property STEPS.INIT_DESIGN.TCL.PRE  $threads_hook [get_runs impl_1]
 #   - 最后 bitgen 报 NSTD-1 / UCIO-1 失败。
 # 所以这里强制纠一次，并且顶层不对就直接退出，不浪费两分钟去综合。
 # ---------------------------------------------------------------------------
-set_property source_mgmt_mode None [current_project]
-update_compile_order -fileset sources_1
+set_property source_mgmt_mode DisplayOnly [current_project]
 set_property top sys_top [current_fileset]
+update_compile_order -fileset sources_1
 
 set cur_top [get_property top [current_fileset]]
 puts "INFO: current top = $cur_top"

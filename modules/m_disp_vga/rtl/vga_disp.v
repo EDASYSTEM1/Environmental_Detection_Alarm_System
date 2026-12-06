@@ -24,10 +24,16 @@ module vga_disp #(
     input  wire        [7:0]  sensor_status,
     input  wire        [15:0] sw,
     input  wire        [4:0]  btn,
-    // 来自 env_storage（100 MHz 域）的 DDR2 12 槽静态母版元数据
+    // 来自 env_storage（100 MHz 域）的 DDR2 16 槽静态母版与音频元数据
     input  wire               ddr_scene_ready,
     input  wire        [3:0]  ddr_scene_id,
     input  wire               ddr_loading,
+    input  wire               ddr_voice_ready,
+    // 阶段 9C：测试注入与声学调度实时监视输入（100 MHz 域）
+    input  wire        [2:0]  eff_fault_detail,
+    input  wire        [2:0]  test_conflict,
+    input  wire        [1:0]  audio_phase,
+    input  wire        [3:0]  buzz_pattern_id,
     // 与 ddr2_frame_hub 对接的 74.25 MHz 扫描读口
     output wire               vga_pix_clk,
     output wire               vga_pix_rst,
@@ -47,6 +53,9 @@ module vga_disp #(
     output wire        [15:0] l_max,
     output wire               cfg_buzz_en,
     output wire               cfg_global_mute,
+    output wire               cfg_lang_zh,
+    output wire               cfg_test_mode,
+    output wire        [1:0]  cfg_audio_mode,
     output wire               home_box_id_out,
 
     output reg         [3:0]  vga_r,
@@ -89,7 +98,8 @@ module vga_disp #(
     // ========================================================================
     wire [1:0] page_id_sys, data_view_sys, led_mode_sys, fan_mode_sys, humid_mode_sys;
     wire       home_box_id_sys, home_hud_compact_sys, edit_limit_mode_sys;
-    wire [2:0] edit_slot_sys, edit_step_idx_sys, setting_cursor_sys;
+    wire [2:0] edit_slot_sys, edit_step_idx_sys;
+    wire [3:0] setting_cursor_sys;
     wire       auto_react_master_sys, cfg_theme_light_sys;
 
     vga_ui_fsm u_ui_fsm (
@@ -117,11 +127,11 @@ module vga_disp #(
         .humid_mode        (humid_mode_sys),
         .cfg_buzz_en       (cfg_buzz_en),
         .cfg_global_mute   (cfg_global_mute),
-        .cfg_theme_light   (cfg_theme_light_sys)
+        .cfg_theme_light   (cfg_theme_light_sys),
+        .cfg_audio_mode    (cfg_audio_mode),
+        .cfg_lang_zh       (cfg_lang_zh),
+        .cfg_test_mode     (cfg_test_mode)
     );
-
-    wire sensor_fault_sys = (!sensor_status[0]) || sensor_status[2] ||
-                            (!sensor_status[1]) || sensor_status[3] || alarm_src[3];
 
     wire        led_on_sys, fan_on_sys, humid_on_sys;
     wire [6:0]  led_pct_sys, humid_lvl_sys;
@@ -138,7 +148,7 @@ module vga_disp #(
         .h_min_x10         (h_min_x10),
         .l_min             (l_min),
         .alarm_detail      (alarm_detail),
-        .sensor_fault      (sensor_fault_sys),
+        .fault_detail      (eff_fault_detail),
         .auto_react_master (auto_react_master_sys),
         .led_mode          (led_mode_sys),
         .fan_mode          (fan_mode_sys),
@@ -157,12 +167,14 @@ module vga_disp #(
     assign home_box_id_out = home_box_id_sys;
 
     // ========================================================================
-    // 3. 100 MHz -> 74.25 MHz 236-bit 握手邮箱（场消隐原子提交）
+    // 3. 100 MHz -> 74.25 MHz 270-bit 握手邮箱（场消隐原子提交）
     // ========================================================================
-    localparam integer MAILBOX_W = 26 + 96 + 70 + 38 + 6;
+    localparam integer MAILBOX_W = 27 + 33 + 96 + 70 + 38 + 6;
 
     wire [MAILBOX_W-1:0] live_payload = {
         ddr_loading, ddr_scene_ready, ddr_scene_id,
+        ddr_voice_ready, cfg_lang_zh, cfg_test_mode, cfg_audio_mode,
+        sw, eff_fault_detail, test_conflict, audio_phase, buzz_pattern_id,
         page_id_sys, home_box_id_sys, home_hud_compact_sys, data_view_sys,
         edit_limit_mode_sys, edit_slot_sys, edit_step_idx_sys, setting_cursor_sys, auto_react_master_sys,
         led_mode_sys, fan_mode_sys, humid_mode_sys, cfg_theme_light_sys,
@@ -189,9 +201,17 @@ module vga_disp #(
     wire               p_ddr_loading;
     wire               p_ddr_scene_ready;
     wire        [3:0]  p_ddr_scene_id;
+    wire               p_ddr_voice_ready;
+    wire               p_lang_zh, p_test_mode;
+    wire        [1:0]  p_audio_mode;
+    wire        [15:0] p_sw_sync;
+    wire        [2:0]  p_fault_detail, p_test_conflict;
+    wire        [1:0]  p_audio_phase;
+    wire        [3:0]  p_buzz_pattern_id;
     wire [1:0]         p_page_id, p_data_view, p_led_mode, p_fan_mode, p_humid_mode;
     wire               p_home_box_id, p_home_hud_compact, p_edit_mode;
-    wire [2:0]         p_edit_slot, p_edit_step_idx, p_setting_cursor;
+    wire [2:0]         p_edit_slot, p_edit_step_idx;
+    wire [3:0]         p_setting_cursor;
     wire               p_auto_react_master, p_theme_light, p_global_mute, p_buzz_en;
     wire signed [15:0] p_t_min_x10, p_t_max_x10, p_temp_x10;
     wire        [15:0] p_h_min_x10, p_h_max_x10, p_l_min, p_l_max, p_humi_x10, p_lux;
@@ -205,6 +225,8 @@ module vga_disp #(
 
     assign {
         p_ddr_loading, p_ddr_scene_ready, p_ddr_scene_id,
+        p_ddr_voice_ready, p_lang_zh, p_test_mode, p_audio_mode,
+        p_sw_sync, p_fault_detail, p_test_conflict, p_audio_phase, p_buzz_pattern_id,
         p_page_id, p_home_box_id, p_home_hud_compact, p_data_view,
         p_edit_mode, p_edit_slot, p_edit_step_idx, p_setting_cursor, p_auto_react_master,
         p_led_mode, p_fan_mode, p_humid_mode, p_theme_light,
@@ -216,9 +238,7 @@ module vga_disp #(
         p_humid_on, p_humid_lvl, p_humid_reason
     } = frame_payload;
 
-    wire p_th_ok       = p_sensor_status[0] && !p_sensor_status[2];
-    wire p_ls_ok       = p_sensor_status[1] && !p_sensor_status[3];
-    wire p_fault       = !p_th_ok || !p_ls_ok || p_alarm_src[3];
+    wire p_fault       = (|p_fault_detail) || p_alarm_src[3];
     wire p_any_alarm   = p_fault || (p_alarm_level >= 4'd2) || (|p_alarm_detail);
     wire p_buzz_active = p_any_alarm && p_buzz_en && !p_global_mute;
 
@@ -262,8 +282,9 @@ module vga_disp #(
         .h_max_x10   (p_h_max_x10),
         .l_min       (p_l_min),
         .l_max       (p_l_max),
-        .th_ok       (p_th_ok),
-        .ls_ok       (p_ls_ok),
+        .temp_ok     (!p_fault_detail[0]),
+        .humi_ok     (!p_fault_detail[1]),
+        .lux_ok      (!p_fault_detail[2]),
         .rd_idx      (scope_rd_idx),
         .t_cur_q     (t_cur_q),   .t_prev_q   (t_prev_q),
         .h_cur_q     (h_cur_q),   .h_prev_q   (h_prev_q),
@@ -429,28 +450,45 @@ module vga_disp #(
     );
 
     // ========================================================================
-    // 5. 全界面共享 2-bit AA 双字号字库 + 并行 3 级像素渲染器
+    // 5. 全界面共享 2-bit AA + 16x16 中文字库 + 并行 3 级像素渲染器
     // ========================================================================
     wire [11:0] topbar_rgb_s3;
     wire [11:0] data_rgb_s3;
     wire [11:0] config_rgb_s3;
+    wire [11:0] test_rgb_s3;
 
-    wire [7:0]  top_font_ch_s1, data_font_ch_s1, cfg_font_ch_s1, chas_font_ch_s1, haz_font_ch_s1;
-    wire [4:0]  top_font_row_s1, data_font_row_s1, cfg_font_row_s1, chas_font_row_s1, haz_font_row_s1;
-    wire        haz_font_en_s1;
+    wire [7:0]  top_font_ch_s1, data_font_ch_s1, cfg_font_ch_s1, chas_font_ch_s1, haz_font_ch_s1, test_font_ch_s1;
+    wire [4:0]  top_font_row_s1, data_font_row_s1, cfg_font_row_s1, chas_font_row_s1, haz_font_row_s1, test_font_row_s1;
+    wire [8:0]  top_zh_id_s1, data_zh_id_s1, cfg_zh_id_s1, chas_zh_id_s1, haz_zh_id_s1, test_zh_id_s1;
+    wire [3:0]  top_zh_row_s1, data_zh_row_s1, cfg_zh_row_s1, chas_zh_row_s1, haz_zh_row_s1, test_zh_row_s1;
+    wire        haz_font_en_s1, haz_zh_en_s1;
     wire [15:0] shared_font_sm_s2;
     wire [23:0] shared_font_lg_s2;
+    wire [15:0] shared_font_zh_s2;
 
     reg [2:0]  hs_pipe, vs_pipe, de_pipe, top_pipe;
 
     wire [7:0]  home_font_ch_s1  = haz_font_en_s1 ? haz_font_ch_s1  : chas_font_ch_s1;
     wire [4:0]  home_font_row_s1 = haz_font_en_s1 ? haz_font_row_s1 : chas_font_row_s1;
     wire [7:0]  body_font_ch_s1  = (p_page_id == 2'd1) ? data_font_ch_s1  :
-                                   (p_page_id == 2'd2) ? cfg_font_ch_s1   : home_font_ch_s1;
+                                   (p_page_id == 2'd2) ? cfg_font_ch_s1   :
+                                   (p_page_id == 2'd3) ? test_font_ch_s1  : home_font_ch_s1;
     wire [4:0]  body_font_row_s1 = (p_page_id == 2'd1) ? data_font_row_s1 :
-                                   (p_page_id == 2'd2) ? cfg_font_row_s1  : home_font_row_s1;
+                                   (p_page_id == 2'd2) ? cfg_font_row_s1  :
+                                   (p_page_id == 2'd3) ? test_font_row_s1 : home_font_row_s1;
     wire [7:0]  shared_font_ch_s1  = top_pipe[0] ? top_font_ch_s1  : body_font_ch_s1;
     wire [4:0]  shared_font_row_s1 = top_pipe[0] ? top_font_row_s1 : body_font_row_s1;
+
+    wire [8:0]  home_zh_id_s1    = haz_zh_en_s1 ? haz_zh_id_s1  : chas_zh_id_s1;
+    wire [3:0]  home_zh_row_s1   = haz_zh_en_s1 ? haz_zh_row_s1 : chas_zh_row_s1;
+    wire [8:0]  body_zh_id_s1    = (p_page_id == 2'd1) ? data_zh_id_s1  :
+                                   (p_page_id == 2'd2) ? cfg_zh_id_s1   :
+                                   (p_page_id == 2'd3) ? test_zh_id_s1  : home_zh_id_s1;
+    wire [3:0]  body_zh_row_s1   = (p_page_id == 2'd1) ? data_zh_row_s1 :
+                                   (p_page_id == 2'd2) ? cfg_zh_row_s1  :
+                                   (p_page_id == 2'd3) ? test_zh_row_s1 : home_zh_row_s1;
+    wire [8:0]  shared_zh_id_s1  = top_pipe[0] ? top_zh_id_s1  : body_zh_id_s1;
+    wire [3:0]  shared_zh_row_s1 = top_pipe[0] ? top_zh_row_s1 : body_zh_row_s1;
 
     vga_font_aa u_font_aa (
         .clk         (pix_clk),
@@ -460,10 +498,18 @@ module vga_disp #(
         .row_bits_lg (shared_font_lg_s2)
     );
 
+    vga_font_zh u_font_zh (
+        .clk         (pix_clk),
+        .zh_id       (shared_zh_id_s1),
+        .zh_row      (shared_zh_row_s1),
+        .row_bits_zh (shared_font_zh_s2)
+    );
+
     vga_render_topbar u_topbar (
         .pix_clk           (pix_clk),           .pix_rst           (pix_rst),
         .x                 (x),                 .y                 (y),
         .page_id           (p_page_id),         .edit_mode         (p_edit_mode),
+        .lang_zh           (p_lang_zh),         .test_mode         (p_test_mode),
         .theme_light       (p_theme_light),     .global_mute       (p_global_mute),
         .buzz_en           (p_buzz_en),         .buzz_active       (p_buzz_active),
         .any_alarm         (p_any_alarm),       .sensor_fault      (p_fault),
@@ -487,7 +533,9 @@ module vga_disp #(
         .c_ok              (c_ok),              .c_hi              (c_hi),
         .c_warn            (c_warn),            .c_err             (c_err),
         .font_ch_s1        (top_font_ch_s1),    .font_row_s1       (top_font_row_s1),
+        .zh_id_s1          (top_zh_id_s1),      .zh_row_s1         (top_zh_row_s1),
         .font_sm_s2        (shared_font_sm_s2), .font_lg_s2        (shared_font_lg_s2),
+        .font_zh_s2        (shared_font_zh_s2),
         .topbar_rgb        (topbar_rgb_s3)
     );
 
@@ -496,9 +544,9 @@ module vga_disp #(
         .x                 (x),                 .y                 (y),
         .data_view         (p_data_view),       .edit_mode         (p_edit_mode),
         .edit_slot         (p_edit_slot),       .edit_step_idx     (p_edit_step_idx),
-        .sensor_fault      (p_fault),
+        .fault_detail      (p_fault_detail),
         .alarm_detail      (p_alarm_detail),    .frame_cnt         (frame_cnt),
-        .theme_light       (p_theme_light),
+        .theme_light       (p_theme_light),     .lang_zh           (p_lang_zh),
         .scope_rd_idx      (data_scope_rd_idx),
         .t_cur_q           (t_cur_q),           .t_prev_q          (t_prev_q),
         .h_cur_q           (h_cur_q),           .h_prev_q          (h_prev_q),
@@ -539,7 +587,9 @@ module vga_disp #(
         .c_edit_ban_bg     (c_edit_ban_bg),     .c_edit_ban_act    (c_edit_ban_act),
         .c_hint_txt        (c_hint_txt),        .c_hint_edit       (c_hint_edit),
         .font_ch_s1        (data_font_ch_s1),   .font_row_s1       (data_font_row_s1),
+        .zh_id_s1          (data_zh_id_s1),     .zh_row_s1         (data_zh_row_s1),
         .font_sm_s2        (shared_font_sm_s2), .font_lg_s2        (shared_font_lg_s2),
+        .font_zh_s2        (shared_font_zh_s2),
         .data_rgb          (data_rgb_s3)
     );
 
@@ -550,7 +600,9 @@ module vga_disp #(
         .led_mode          (p_led_mode),        .fan_mode          (p_fan_mode),
         .humid_mode        (p_humid_mode),      .buzz_en           (p_buzz_en),
         .global_mute       (p_global_mute),     .home_box_id       (p_home_box_id),
-        .theme_light       (p_theme_light),     .sensor_fault      (p_fault),
+        .theme_light       (p_theme_light),     .audio_mode        (p_audio_mode),
+        .lang_zh           (p_lang_zh),         .test_mode         (p_test_mode),
+        .fault_detail      (p_fault_detail),
         .any_alarm         (p_any_alarm),       .alarm_detail      (p_alarm_detail),
         .buzz_active       (p_buzz_active),     .frame_cnt         (frame_cnt),
         .led_on            (p_led_on),          .led_reason        (p_led_reason),
@@ -591,8 +643,39 @@ module vga_disp #(
         .c_hum_head        (c_hum_head),        .c_hum_body        (c_hum_body),
         .c_bar_off         (c_bar_off),         .c_sum_track       (c_sum_track),
         .font_ch_s1        (cfg_font_ch_s1),    .font_row_s1       (cfg_font_row_s1),
+        .zh_id_s1          (cfg_zh_id_s1),      .zh_row_s1         (cfg_zh_row_s1),
         .font_sm_s2        (shared_font_sm_s2), .font_lg_s2        (shared_font_lg_s2),
+        .font_zh_s2        (shared_font_zh_s2),
         .config_rgb        (config_rgb_s3)
+    );
+
+    vga_render_test u_render_test (
+        .pix_clk           (pix_clk),           .pix_rst           (pix_rst),
+        .x                 (x),                 .y                 (y),
+        .lang_zh           (p_lang_zh),         .sw_sync           (p_sw_sync),
+        .fault_detail      (p_fault_detail),    .test_conflict     (p_test_conflict),
+        .alarm_level       (p_alarm_level),     .alarm_detail      (p_alarm_detail),
+        .audio_phase       (p_audio_phase),     .buzz_pattern_id   (p_buzz_pattern_id),
+        .audio_mode        (p_audio_mode),      .ddr_voice_ready   (p_ddr_voice_ready),
+        .global_mute       (p_global_mute),     .buzz_en           (p_buzz_en),
+        .frame_cnt         (frame_cnt),
+        .t_neg             (t_neg),   .t_d2 (t_d2), .t_d1 (t_d1), .t_d0 (t_d0),
+        .h_d3              (h_d3),    .h_d2 (h_d2), .h_d1 (h_d1), .h_d0 (h_d0),
+        .l_d3              (l_d3),    .l_d2 (l_d2), .l_d1 (l_d1), .l_d0 (l_d0),
+        .c_page_bg         (c_page_bg),         .c_card_bg         (c_card_bg),
+        .c_card_border     (c_card_border),
+        .c_val_txt         (c_val_txt),         .c_sub_txt         (c_sub_txt),
+        .c_dim_txt         (c_dim_txt),
+        .c_ok              (c_ok),              .c_hi              (c_hi),
+        .c_lo              (c_lo),              .c_warn            (c_warn),
+        .c_err             (c_err),
+        .c_ch_temp         (c_ch_temp),         .c_ch_humi         (c_ch_humi),
+        .c_ch_lux          (c_ch_lux),          .c_tab_act_border  (c_tab_act_border),
+        .font_ch_s1        (test_font_ch_s1),   .font_row_s1       (test_font_row_s1),
+        .zh_id_s1          (test_zh_id_s1),     .zh_row_s1         (test_zh_row_s1),
+        .font_sm_s2        (shared_font_sm_s2), .font_lg_s2        (shared_font_lg_s2),
+        .font_zh_s2        (shared_font_zh_s2),
+        .test_rgb          (test_rgb_s3)
     );
 
     // ========================================================================
@@ -615,7 +698,8 @@ module vga_disp #(
         .frame_cnt         (frame_cnt),
         .page_is_home      (p_page_id == 2'd0),
         .home_box_id       (p_home_box_id),     .home_hud_compact  (p_home_hud_compact),
-        .sensor_fault      (p_fault),           .alarm_detail      (p_alarm_detail),
+        .lang_zh           (p_lang_zh),         .fault_detail      (p_fault_detail),
+        .alarm_detail      (p_alarm_detail),
         .q_h_live          (q_h_live),          .q_l_live          (q_l_live),
         .temp_x10          (p_temp_x10),
         .lux               (p_lux),
@@ -632,7 +716,11 @@ module vga_disp #(
         .haz_font_en_s1    (haz_font_en_s1),
         .haz_font_ch_s1    (haz_font_ch_s1),
         .haz_font_row_s1   (haz_font_row_s1),
+        .haz_zh_en_s1      (haz_zh_en_s1),
+        .haz_zh_id_s1      (haz_zh_id_s1),
+        .haz_zh_row_s1     (haz_zh_row_s1),
         .font_sm_s2        (shared_font_sm_s2),
+        .font_zh_s2        (shared_font_zh_s2),
         .scene_rgb         (scene_rgb_s3)
     );
 
@@ -642,7 +730,8 @@ module vga_disp #(
         .frame_start       (frame_start),       .frame_cnt         (frame_cnt),
         .home_box_id       (p_home_box_id),     .home_hud_compact  (p_home_hud_compact),
         .tf_active         (tf_art_active_pix), .tf_loading        (p_ddr_loading),
-        .theme_light       (p_theme_light),     .sensor_fault      (p_fault),
+        .theme_light       (p_theme_light),     .lang_zh           (p_lang_zh),
+        .fault_detail      (p_fault_detail),
         .any_alarm         (p_any_alarm),       .alarm_detail      (p_alarm_detail),
         .led_on            (p_led_on),          .led_pct           (p_led_pct),
         .fan_on            (p_fan_on),          .fan_rpm           (p_fan_rpm),
@@ -694,7 +783,9 @@ module vga_disp #(
         .c_fan_frame       (c_fan_frame),       .c_fan_bore        (c_fan_bore),
         .c_fan_blade       (c_fan_blade),       .c_fan_idle        (c_fan_idle),
         .font_ch_s1        (chas_font_ch_s1),   .font_row_s1       (chas_font_row_s1),
+        .zh_id_s1          (chas_zh_id_s1),     .zh_row_s1         (chas_zh_row_s1),
         .font_sm_s2        (shared_font_sm_s2), .font_lg_s2        (shared_font_lg_s2),
+        .font_zh_s2        (shared_font_zh_s2),
         .chassis_opaque_s3 (chassis_opaque_s3),
         .chassis_rgb_s3    (chassis_rgb_s3)
     );
@@ -706,7 +797,8 @@ module vga_disp #(
     // ========================================================================
 
     wire [11:0] body_rgb_s3 = (p_page_id == 2'd1) ? data_rgb_s3 :
-                              (p_page_id == 2'd2) ? config_rgb_s3 : home_rgb_s3;
+                              (p_page_id == 2'd2) ? config_rgb_s3 :
+                              (p_page_id == 2'd3) ? test_rgb_s3 : home_rgb_s3;
     wire [11:0] mux_rgb_s3  = top_pipe[2] ? topbar_rgb_s3 : body_rgb_s3;
 
     always @(posedge pix_clk) begin

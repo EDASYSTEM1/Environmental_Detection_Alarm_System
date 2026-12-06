@@ -15,7 +15,8 @@ module th_sensor #(
     parameter integer QUARTER_CYCLES       = 250,   // 100 MHz / (4 * 100 kHz)
     parameter integer POWERUP_QUARTERS     = 40000, // 100 ms
     parameter integer CONVERSION_QUARTERS  = 5600,  // 14 ms per channel
-    parameter integer BUS_TIMEOUT_QUARTERS = 400    // 1 ms for SDA to be released
+    parameter integer BUS_TIMEOUT_QUARTERS = 400,   // 1 ms for SDA to be released
+    parameter integer AUTO_INIT_SAMPLE     = 0      // 1 = 上电配置完成后自动发起首帧采集
 ) (
     input  wire               clk,
     input  wire               rst,
@@ -122,7 +123,7 @@ module th_sensor #(
             operation  <= CONFIGURE;
             scl_low    <= 1'b0;
             sda_low    <= 1'b0;
-            pending    <= 1'b0;
+            pending    <= (AUTO_INIT_SAMPLE != 0) ? 1'b1 : 1'b0;
             humidity   <= 1'b0;
             byte_index <= 2'd0;
             bit_index  <= 3'd7;

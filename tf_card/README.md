@@ -25,15 +25,18 @@
     B2_CDR.BMP   (BOX-02 植物玻璃箱·干冷霜寒，DDR2 slot 13)
     B1_HDR.BMP   (BOX-01 海岛箱·干热无水焦土，DDR2 slot 14)
     B2_HDR.BMP   (BOX-02 植物玻璃箱·干热焦土，DDR2 slot 15)
+  AUDIO\
+    VOICE.BIN    (可选，中英双语女声包，~900 KB，DDR2 基址 24 MiB；缺失自动回退片上多音调警笛)
   LOGS\
     ENVLOG.BIN   (可选，缺失不影响读图)
 ```
 
 ## 快速上卡（将整个 `IMAGES` 文件夹复制到 FAT32 格式 TF 卡根目录）
 
-> 注意：`tf_card/IMAGES/*.BMP`（约 29.3 MiB）不随 Git 入库。首次克隆仓库后，先运行以下命令本地一键生成并校验全部 16 张静态母版：
+> 注意：`tf_card/IMAGES/*.BMP`（约 29.3 MiB）与 `tf_card/AUDIO/VOICE.BIN`（约 900 KB）不随 Git 入库。首次克隆仓库后，先运行以下命令本地一键生成并校验：
 > ```powershell
 > python tools\gen_tf_scenes.py
+> python tools\gen_voice_pack.py
 > python tools\card_tool.py check tf_card\IMAGES
 > ```
 

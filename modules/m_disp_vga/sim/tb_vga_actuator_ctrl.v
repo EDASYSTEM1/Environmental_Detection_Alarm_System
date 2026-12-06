@@ -17,7 +17,7 @@ module tb_vga_actuator_ctrl;
     reg        [15:0] h_min_x10         = 16'd350;
     reg        [15:0] l_min             = 16'd80;
     reg        [5:0]  alarm_detail      = 6'd0;
-    reg               sensor_fault      = 1'b0;
+    reg        [2:0]  fault_detail      = 3'b000;
     reg               auto_react_master = 1'b1;
     reg        [1:0]  led_mode          = 2'd0;
     reg        [1:0]  fan_mode          = 2'd0;
@@ -43,7 +43,7 @@ module tb_vga_actuator_ctrl;
         .h_min_x10         (h_min_x10),
         .l_min             (l_min),
         .alarm_detail      (alarm_detail),
-        .sensor_fault      (sensor_fault),
+        .fault_detail      (fault_detail),
         .auto_react_master (auto_react_master),
         .led_mode          (led_mode),
         .fan_mode          (fan_mode),
@@ -109,11 +109,17 @@ module tb_vga_actuator_ctrl;
         repeat (2) @(posedge clk);
         check("dry -> HUMID 100%",     humid_on && (humid_lvl == 7'd100) && (humid_reason == 3'd2));
 
-        // 6) 传感器故障时 AUTO 全部退回待机
-        sensor_fault = 1'b1;
+        // 6) 三路全离线 -> AUTO 全部退回待机
+        fault_detail = 3'b111;
         repeat (2) @(posedge clk);
-        check("fault -> AUTO standby", !led_on && !fan_on && !humid_on);
-        sensor_fault = 1'b0;
+        check("all fault -> AUTO standby", !led_on && !fan_on && !humid_on);
+
+        // 6b) 单路离线隔离：仅光照离线 (3'b100)，过热风扇与干旱加湿器照常自动联动
+        alarm_detail = 6'b101001; // l_low + h_low + t_high
+        fault_detail = 3'b100;    // only lux offline
+        repeat (2) @(posedge clk);
+        check("lux-only fault -> LED off, FAN/HUMID on", !led_on && fan_on && humid_on);
+        fault_detail = 3'b000;
 
         // 7) 总闸关闭 (MANUAL 模式)：AUTO 不动，但手动 ON 强制生效
         auto_react_master = 1'b0;

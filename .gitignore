@@ -61,6 +61,10 @@ bitstream/*.prm
 ip/*/*
 !ip/*/*.xci
 
+# ---- TF 卡本地生成大二进制资产（由 tools/gen_tf_scenes.py 与 tools/gen_voice_pack.py 一键生成）----
+tf_card/AUDIO/*.BIN
+tf_card/AUDIO/*.bin
+
 # ---- Python 缓存 / 编辑器 / 系统杂项 ----
 __pycache__/
 *.pyc

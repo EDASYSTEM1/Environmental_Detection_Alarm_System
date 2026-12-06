@@ -146,6 +146,12 @@ set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS
 set_property -dict { PACKAGE_PIN H4   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
 
 ## ============================================================================
+##  板载 3.5 mm PWM 音频口（阶段 9B：三态开漏降噪 PWM + 功放关断防爆音）
+## ============================================================================
+set_property -dict { PACKAGE_PIN A11   IOSTANDARD LVCMOS33 } [get_ports { AUD_PWM }]
+set_property -dict { PACKAGE_PIN D12   IOSTANDARD LVCMOS33 } [get_ports { AUD_SD }]
+
+## ============================================================================
 ##  板载 USB-UART —— 串口上报（115200 8N1）
 ##
 ##  Nexys A7 的 FTDI 芯片有两个通道：A=JTAG（烧板），B=UART。

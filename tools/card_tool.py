@@ -22,6 +22,7 @@ IMG_H = 568
 PIXEL_BYTES = IMG_W * IMG_H * 3  # 1,922,112 bytes
 PROJECT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_SRC_IMAGES = PROJECT / "tf_card" / "IMAGES"
+DEFAULT_SRC_AUDIO  = PROJECT / "tf_card" / "AUDIO" / "VOICE.BIN"
 
 SCENE_FILES = [
     "B1_DAY.BMP", "B1_NGT.BMP", "B1_HOT.BMP", "B1_CLD.BMP", "B1_WET.BMP", "B1_DRY.BMP", "B1_CDR.BMP", "B1_HDR.BMP",
@@ -53,8 +54,26 @@ def check_bmp(path: pathlib.Path):
     return width, height, dib, size
 
 
+def check_voice_bin(path: pathlib.Path):
+    """Validate that AUDIO/VOICE.BIN matches the VPK1 16 kHz 8-bit PCM contract."""
+    if not path.is_file():
+        raise ValueError(f"Voice pack not found: {path}")
+    size = path.stat().st_size
+    if size < 1024:
+        raise ValueError(f"{path}: Too small ({size} bytes < 1024 header).")
+    head = path.read_bytes()[:16]
+    magic, ver, count = struct.unpack_from("<4sHH", head, 0)
+    if magic != b"VPK1" or ver != 0x0001 or not (1 <= count <= 120):
+        raise ValueError(f"{path}: Invalid VPK1 header (magic={magic!r}, ver=0x{ver:04x}, count={count}).")
+    return count, size
+
+
 def cmd_check(target: pathlib.Path):
     if target.is_file():
+        if target.suffix.upper() == ".BIN":
+            cnt, sz = check_voice_bin(target)
+            print(f"  [OK] {target.name:10s} VPK1 {cnt} clips {sz:,} bytes")
+            return
         w, h, dib, sz = check_bmp(target)
         order = "top-down" if h < 0 else "bottom-up"
         print(f"  [OK] {target.name:10s} {w}x{abs(h)} {order} dib={dib}B {sz:,} bytes")
@@ -84,8 +103,15 @@ def cmd_check(target: pathlib.Path):
     else:
         print(f"Validated 16/16 BMP static master files in {target} successfully.")
 
+    voice_p = target.parent / "AUDIO" / "VOICE.BIN"
+    if voice_p.is_file():
+        cnt, sz = check_voice_bin(voice_p)
+        print(f"  [OK] VOICE.BIN  VPK1 {cnt} clips {sz:,} bytes")
+    else:
+        print(f"  [INFO] Optional {voice_p} not found (FPGA will use on-chip siren fallback).")
 
-def cmd_prepare(root: pathlib.Path, src_dir: pathlib.Path, mib: int, no_log: bool, overwrite: bool):
+
+def cmd_prepare(root: pathlib.Path, src_dir: pathlib.Path, mib: int, no_log: bool, overwrite: bool, voice_src: pathlib.Path):
     if not root.is_dir():
         raise ValueError("Destination must be an existing mounted FAT32 directory (e.g. E:\\).")
     if not src_dir.is_dir():
@@ -115,6 +141,22 @@ def cmd_prepare(root: pathlib.Path, src_dir: pathlib.Path, mib: int, no_log: boo
     if total == 0:
         raise ValueError(f"No valid scene BMPs found in {src_dir}")
     print(f"Copied {copied} BMP file(s) -> {img_dst} (total valid on card: {total}/16)")
+
+    if voice_src and voice_src.is_file():
+        cnt, sz = check_voice_bin(voice_src)
+        aud_dst_dir = root / "AUDIO"
+        aud_dst_dir.mkdir(exist_ok=True)
+        aud_dst = aud_dst_dir / "VOICE.BIN"
+        if aud_dst.exists() and not overwrite:
+            if aud_dst.stat().st_size == sz and aud_dst.read_bytes() == voice_src.read_bytes():
+                print(f"Up-to-date AUDIO/VOICE.BIN ({cnt} clips, {sz:,} bytes)")
+            else:
+                raise ValueError(f"{aud_dst} already exists with different content (pass --overwrite to replace).")
+        else:
+            shutil.copy2(voice_src, aud_dst)
+            print(f"Copied AUDIO/VOICE.BIN -> {aud_dst} ({cnt} clips, {sz:,} bytes)")
+    else:
+        print(f"Skipped AUDIO/VOICE.BIN (not found at {voice_src}); run tools/gen_voice_pack.py to generate.")
 
     if not no_log:
         log_dir = root / "LOGS"
@@ -170,12 +212,13 @@ def main():
     p_chk = cmds.add_parser("check", help="Validate 1128x568 24-bit BMP file(s) or IMAGES directory")
     p_chk.add_argument("target", type=pathlib.Path, nargs="?", default=DEFAULT_SRC_IMAGES)
 
-    p_prep = cmds.add_parser("prepare", help="Copy 12 IMAGES/*.BMP static masters to a FAT32 TF card")
+    p_prep = cmds.add_parser("prepare", help="Copy 16 IMAGES/*.BMP + AUDIO/VOICE.BIN to a FAT32 TF card")
     p_prep.add_argument("root", type=pathlib.Path, help="Mounted FAT32 TF card root (e.g. E:\\)")
     p_prep.add_argument("--src", type=pathlib.Path, default=DEFAULT_SRC_IMAGES, help="Source IMAGES folder")
+    p_prep.add_argument("--voice", type=pathlib.Path, default=DEFAULT_SRC_AUDIO, help="Source AUDIO/VOICE.BIN file")
     p_prep.add_argument("--mib", type=int, default=16, help="Preallocated ENVLOG.BIN size in MiB")
     p_prep.add_argument("--no-log", action="store_true", help="Do not create LOGS/ENVLOG.BIN")
-    p_prep.add_argument("--overwrite", action="store_true", help="Overwrite existing BMPs on TF card")
+    p_prep.add_argument("--overwrite", action="store_true", help="Overwrite existing files on TF card")
 
     p_exp = cmds.add_parser("export", help="Export LOGS/ENVLOG.BIN into a CSV file")
     p_exp.add_argument("input", type=pathlib.Path)
@@ -185,7 +228,7 @@ def main():
     if args.cmd == "check":
         cmd_check(args.target)
     elif args.cmd == "prepare":
-        cmd_prepare(args.root, args.src, args.mib, args.no_log, args.overwrite)
+        cmd_prepare(args.root, args.src, args.mib, args.no_log, args.overwrite, args.voice)
     else:
         cmd_export(args.input, args.output)
 

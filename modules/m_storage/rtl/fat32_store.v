@@ -49,7 +49,15 @@ module fat32_store (
     output reg          fs_error,
     output reg          bg_missing,
     output reg          ddr_scene_ready,
-    output reg  [3:0]   ddr_scene_id
+    output reg  [3:0]   ddr_scene_id,
+    // 阶段 9B：AUDIO/VOICE.BIN 预加载至 DDR2 27'h0C0_0000 与索引表装填
+    output reg          voice_wr_en,
+    output reg  [26:0]  voice_wr_addr,
+    output reg  [127:0] voice_wr_data,
+    output reg          voice_idx_we,
+    output reg  [6:0]   voice_idx_addr,
+    output reg  [63:0]  voice_idx_data,
+    output reg          ddr_voice_ready
 );
     localparam [4:0] START=0, ISSUE=1, WAIT_IO=2, PRIME=3, STREAM=4,
         BOOT_CHECK=5, GEOMETRY=6, GEOMETRY_CHECK=7, BEGIN_DIR=8,
@@ -60,12 +68,12 @@ module fat32_store (
         SCALE_CLUSTER=23, ADD_DATA_BASE=24, ISSUE_DATA=25,
         WAIT_BMP1=26, WAIT_BMP2=27;
 
-    localparam [2:0] OP_BOOT=0, OP_DIR=1, OP_IMAGE=2, OP_LOG=3, OP_FAT=4;
-    localparam [1:0] FIND_IMAGES=0, FIND_SCENE_BMP=1, FIND_LOGS=2, FIND_LOG=3;
+    localparam [2:0] OP_BOOT=0, OP_DIR=1, OP_IMAGE=2, OP_LOG=3, OP_FAT=4, OP_VOICE=5;
+    localparam [2:0] FIND_IMAGES=0, FIND_SCENE_BMP=1, FIND_LOGS=2, FIND_LOG=3, FIND_AUDIO=4, FIND_VOICE_BIN=5;
 
     reg [4:0]  state;
     reg [2:0]  op, data_op;
-    reg [1:0]  target;
+    reg [2:0]  target;
     reg [8:0]  ix;
     reg [31:0] volume_start, partition_sectors;
     reg        partitioned, part_found;
@@ -100,6 +108,14 @@ module fat32_store (
     reg [7:0]  log_sec_in_cluster;
     reg [31:0] log_remaining;
     reg [31:0] log_cluster_budget;
+
+    // 阶段 9B：AUDIO/VOICE.BIN 预加载状态
+    localparam [26:0] VOICE_DDR_BASE = 27'h0C0_0000;
+    reg         voice_scanned;
+    reg         voice_magic_ok;
+    reg [21:0]  voice_byte_pos;
+    reg [127:0] voice_burst_shift;
+    reg [63:0]  voice_idx_shift;
 
     reg [87:0] scene_bmp_name;
     always @(*) begin
@@ -153,8 +169,10 @@ module fat32_store (
 
     wire [87:0] expected_name = (target == FIND_IMAGES)    ? "IMAGES     "  :
                                 (target == FIND_SCENE_BMP) ? scene_bmp_name :
-                                (target == FIND_LOGS)      ? "LOGS       "  : "ENVLOG  BIN";
-    wire need_directory = (target == FIND_IMAGES) || (target == FIND_LOGS);
+                                (target == FIND_LOGS)      ? "LOGS       "  :
+                                (target == FIND_LOG)       ? "ENVLOG  BIN"  :
+                                (target == FIND_AUDIO)     ? "AUDIO      "  : "VOICE   BIN";
+    wire need_directory = (target == FIND_IMAGES) || (target == FIND_LOGS) || (target == FIND_AUDIO);
     wire spc_ok         = (spc != 8'd0) && ((spc & (spc - 8'd1)) == 8'd0);
     wire [32:0] fat_area   = (fats == 8'd2) ? {fat_size, 1'b0} : {1'b0, fat_size};
     wire [8:0]  fat_offset = {cluster[6:0], 2'b00};
@@ -202,7 +220,7 @@ module fat32_store (
 
     task start_directory;
         input [31:0] start_cl;
-        input [1:0]  name_to_find;
+        input [2:0]  name_to_find;
         begin
             target    <= name_to_find;
             dir_start <= start_cl;
@@ -217,11 +235,13 @@ module fat32_store (
     wire [3:0] day_fallback_id = is_box2_req ? 4'd6 : 4'd0;
 
     always @(posedge clk) begin
-        buf_we    <= 1'b0;
-        bmp_start <= 1'b0;
-        bmp_valid <= 1'b0;
-        bmp_end   <= 1'b0;
-        log_pop   <= 1'b0;
+        buf_we       <= 1'b0;
+        bmp_start    <= 1'b0;
+        bmp_valid    <= 1'b0;
+        bmp_end      <= 1'b0;
+        log_pop      <= 1'b0;
+        voice_wr_en  <= 1'b0;
+        voice_idx_we <= 1'b0;
 
         if (rst || !card_ready || !ddr_calib_done) begin
             state              <= START;
@@ -253,6 +273,16 @@ module fat32_store (
             log_cluster_budget <= 32'd0;
             ddr_scene_ready    <= 1'b0;
             ddr_scene_id       <= 4'd0;
+            voice_scanned      <= 1'b0;
+            voice_magic_ok     <= 1'b0;
+            voice_byte_pos     <= 22'd0;
+            voice_burst_shift  <= 128'd0;
+            voice_idx_shift    <= 64'd0;
+            voice_wr_addr      <= VOICE_DDR_BASE;
+            voice_wr_data      <= 128'd0;
+            voice_idx_addr     <= 7'd0;
+            voice_idx_data     <= 64'd0;
+            ddr_voice_ready    <= 1'b0;
         end else begin
             // 每拍更新当前请求场景的 DDR2 就绪与槽位映射（slot == ddr_scene_id）
             if (scene_loaded_mask[req_clamped]) begin
@@ -411,6 +441,49 @@ module fat32_store (
                             end
                         end
 
+                        OP_VOICE: begin
+                            // 拼装 128-bit 突发与 64-bit 词条索引
+                            voice_burst_shift <= {buf_rdata, voice_burst_shift[127:8]};
+                            voice_idx_shift   <= {buf_rdata, voice_idx_shift[63:8]};
+
+                            // 校验前 4 字节魔数 "VPK1"
+                            if (voice_byte_pos == 22'd0)
+                                voice_magic_ok <= (buf_rdata == 8'h56); // 'V'
+                            else if (voice_byte_pos == 22'd1)
+                                voice_magic_ok <= voice_magic_ok && (buf_rdata == 8'h50); // 'P'
+                            else if (voice_byte_pos == 22'd2)
+                                voice_magic_ok <= voice_magic_ok && (buf_rdata == 8'h4B); // 'K'
+                            else if (voice_byte_pos == 22'd3)
+                                voice_magic_ok <= voice_magic_ok && (buf_rdata == 8'h31); // '1'
+
+                            // 解析字节 16..975 的 120 条词条索引并写入音频播放器 LUTRAM
+                            if ((voice_byte_pos >= 22'd16) && (voice_byte_pos < 22'd976) &&
+                                (voice_byte_pos[2:0] == 3'd7)) begin
+                                voice_idx_we   <= 1'b1;
+                                voice_idx_addr <= voice_byte_pos[9:3] - 7'd2;
+                                voice_idx_data <= {buf_rdata, voice_idx_shift[63:8]};
+                            end
+
+                            // 每 16 字节写入 1 个 128-bit Burst 至 DDR2 27'h0C0_0000 区域
+                            if (voice_byte_pos[3:0] == 4'd15) begin
+                                voice_wr_en   <= 1'b1;
+                                voice_wr_addr <= VOICE_DDR_BASE + {6'd0, voice_byte_pos[21:4], 3'b000};
+                                voice_wr_data <= {buf_rdata, voice_burst_shift[127:8]};
+                            end
+
+                            voice_byte_pos <= voice_byte_pos + 22'd1;
+
+                            if (remaining == 32'd1) begin
+                                voice_scanned   <= 1'b1;
+                                ddr_voice_ready <= voice_magic_ok;
+                                state           <= IDLE_READY;
+                            end else begin
+                                remaining <= remaining - 32'd1;
+                                if (ix == 9'd511)
+                                    state <= ADVANCE;
+                            end
+                        end
+
                         default: state <= FAIL;
                     endcase
                 end
@@ -523,7 +596,7 @@ module fat32_store (
                 ISSUE_DATA: read_sector(cluster_start_lba + {24'd0, sec_in_cluster}, data_op);
 
                 ENTRY_FOUND: begin
-                    if (target == FIND_SCENE_BMP && entry_size == 32'd0)
+                    if ((target == FIND_SCENE_BMP || target == FIND_VOICE_BIN) && entry_size == 32'd0)
                         state <= NOT_FOUND;
                     else if (entry_cluster < 32'd2 || entry_cluster > max_cluster)
                         state <= FAIL;
@@ -534,7 +607,8 @@ module fat32_store (
                             fs_ready           <= 1'b1;
                             state              <= IDLE_READY;
                         end
-                        FIND_LOGS: start_directory(entry_cluster, FIND_LOG);
+                        FIND_LOGS:  start_directory(entry_cluster, FIND_LOG);
+                        FIND_AUDIO: start_directory(entry_cluster, FIND_VOICE_BIN);
                         default: begin
                             cluster        <= entry_cluster;
                             sec_in_cluster <= 8'd0;
@@ -545,6 +619,18 @@ module fat32_store (
                                 bmp_target_slot <= {3'd0, load_scene_id};
                                 data_op         <= OP_IMAGE;
                                 state           <= READ_DATA;
+                            end else if (target == FIND_VOICE_BIN) begin
+                                if (entry_size < 32'd1024 || entry_size > 32'h0040_0000) begin
+                                    // 异常尺寸：平滑跳过，走硬件警笛兜底
+                                    voice_scanned   <= 1'b1;
+                                    ddr_voice_ready <= 1'b0;
+                                    state           <= IDLE_READY;
+                                end else begin
+                                    voice_byte_pos <= 22'd0;
+                                    voice_magic_ok <= 1'b0;
+                                    data_op        <= OP_VOICE;
+                                    state          <= READ_DATA;
+                                end
                             end else if (entry_size < 32'd512 || entry_size[8:0] != 9'd0 || attributes[0]) begin
                                 state <= FAIL;
                             end else begin
@@ -564,6 +650,11 @@ module fat32_store (
                     end else if (target == FIND_SCENE_BMP) begin
                         scene_done_mask[load_scene_id] <= 1'b1;
                         state <= IDLE_READY;
+                    end else if (target == FIND_AUDIO || target == FIND_VOICE_BIN) begin
+                        // AUDIO/ 或 VOICE.BIN 可选：缺失不报 fs_error，平滑走片上警笛兜底
+                        voice_scanned   <= 1'b1;
+                        ddr_voice_ready <= 1'b0;
+                        state           <= IDLE_READY;
                     end else begin
                         // LOGS/ 或 ENVLOG.BIN 可选：缺失不置 fs_error
                         logs_scanned  <= 1'b1;
@@ -626,8 +717,11 @@ module fat32_store (
                     end else if (!logs_scanned) begin
                         // 2) 当前场景就绪后扫描一次可选 LOGS/ENVLOG.BIN
                         start_directory(root, FIND_LOGS);
+                    end else if (!voice_scanned) begin
+                        // 3) 预加载可选 AUDIO/VOICE.BIN 至 DDR2 27'h0C0_0000（~0.4s）
+                        start_directory(root, FIND_AUDIO);
                     end else if (log_available && !log_full && log_valid) begin
-                        // 3) 写入待落盘日志扇区
+                        // 4) 写入待落盘日志扇区
                         cluster        <= log_cluster;
                         sec_in_cluster <= log_sec_in_cluster;
                         remaining      <= log_remaining;
@@ -638,7 +732,7 @@ module fat32_store (
                         ix             <= 9'd0;
                         state          <= FILL_LOG;
                     end else if (images_dir_valid && has_bg_pending) begin
-                        // 4) 后台静默预加载其余 11 个静态母版到 DDR2（总计 ~7s）
+                        // 5) 后台静默预加载其余静态母版到 DDR2
                         load_scene_id <= bg_next_scene;
                         start_directory(images_dir_cluster, FIND_SCENE_BMP);
                     end

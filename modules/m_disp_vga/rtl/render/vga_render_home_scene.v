@@ -22,7 +22,8 @@ module vga_render_home_scene (
     input  wire        page_is_home,     // 1 = 当前处于 01 HOME 页
     input  wire        home_box_id,      // 0 = BOX-01 Island, 1 = BOX-02 Bio-Dome
     input  wire        home_hud_compact, // 0 = g_bot 622, 1 = g_bot 672
-    input  wire        sensor_fault,
+    input  wire        lang_zh,          // 0 = EN, 1 = ZH
+    input  wire [2:0]  fault_detail,     // {lux_fault, humi_fault, temp_fault}
     input  wire [5:0]  alarm_detail,     // {l_low, l_high, h_low, h_high, t_low, t_high}
     input  wire [7:0]  q_h_live,         // 0..255 归一化湿度
     input  wire [7:0]  q_l_live,         // 0..255 归一化光照
@@ -43,13 +44,19 @@ module vga_render_home_scene (
     output wire [9:0]  ddr_g_bot,
     output wire signed [2:0] ddr_ripple_dx,
     output wire        tf_art_active_out,
-    // 过热警戒横幅共享 2-bit AA 字库接口
+    // 过热警戒横幅共享 2-bit AA + 16x16 中文字库接口
     output wire        haz_font_en_s1,
     output wire [7:0]  haz_font_ch_s1,
     output wire [4:0]  haz_font_row_s1,
+    output wire        haz_zh_en_s1,
+    output wire [8:0]  haz_zh_id_s1,
+    output wire [3:0]  haz_zh_row_s1,
     input  wire [15:0] font_sm_s2,
+    input  wire [15:0] font_zh_s2,
     output wire [11:0] scene_rgb
 );
+
+    `include "../data/vga_zh_ids.vh"
 
     // ------------------------------------------------------------------------
     // 0. DDR2 12 槽静态母版帧首同步（0 ms 瞬切，动效全由 60 fps 硬件 2D PPU 渲染）
@@ -89,12 +96,12 @@ module vga_render_home_scene (
     reg        lt_dir_r;
     reg [10:0] fish1_x_r, fish2_x_r;
 
-    wire t_high_w = !sensor_fault && alarm_detail[0];
-    wire t_low_w  = !sensor_fault && alarm_detail[1];
-    wire h_high_w = !sensor_fault && alarm_detail[2];
-    wire h_low_w  = !sensor_fault && alarm_detail[3];
-    wire l_high_w = !sensor_fault && alarm_detail[4];
-    wire l_low_w  = !sensor_fault && alarm_detail[5];
+    wire t_high_w = !fault_detail[0] && alarm_detail[0];
+    wire t_low_w  = !fault_detail[0] && alarm_detail[1];
+    wire h_high_w = !fault_detail[1] && alarm_detail[2];
+    wire h_low_w  = !fault_detail[1] && alarm_detail[3];
+    wire l_high_w = !fault_detail[2] && alarm_detail[4];
+    wire l_low_w  = !fault_detail[2] && alarm_detail[5];
 
     wire [9:0]  g_bot_next      = home_hud_compact ? 10'd672 : 10'd622;
     wire [9:0]  seabed_next     = g_bot_next - 10'd22;
@@ -105,8 +112,8 @@ module vga_render_home_scene (
                                   (sea_raw > sea_max_y) ? sea_max_y : sea_raw;
     wire [7:0]  l_dist          = (q_l_live >= 8'd128) ? (q_l_live - 8'd128) : (8'd128 - q_l_live);
     wire [10:0] sun_x_raw       = 11'd226 + {1'b0, q_l_live, 2'b00};
-    wire        is_night_next   = !sensor_fault && (l_low_w || (lux < 16'd80));
-    wire        is_dusk_next    = !sensor_fault && !is_night_next && (lux < 16'd180);
+    wire        is_night_next   = !fault_detail[2] && (l_low_w || (lux < 16'd80));
+    wire        is_dusk_next    = !fault_detail[2] && !is_night_next && (lux < 16'd180);
 
     always @(posedge pix_clk) begin
         if (pix_rst) begin
@@ -194,13 +201,17 @@ module vga_render_home_scene (
     // 36 * sy + sx[8:3] = (sy << 5) + (sy << 2) + sx[8:3]
     wire [13:0] rom_addr_w = rom_base_w + {1'b0, sy_rom_w, 5'd0} + {4'd0, sy_rom_w, 2'd0} + {8'd0, sx_w[8:3]};
 
-    // 过热顶部警戒横幅 (y = 104..127, t_high_r == 1, 8x12 2-bit AA)
+    // 过热顶部警戒横幅 (y = 104..127, t_high_r == 1, 中文 16x16 / 英文 8x12 2-bit AA)
     reg         in_haz_w;
     reg [11:0]  haz_bg_w;
     reg         haz_txt_en_w;
+    reg         haz_zh_en_w;
     reg [7:0]   haz_ch_w;
+    reg [8:0]   haz_zh_id_w;
     reg [3:0]   haz_frow_w;
+    reg [3:0]   haz_zh_row_w;
     reg [2:0]   haz_fcol_w;
+    reg [3:0]   haz_zh_col_w;
 
     reg [10:0]  hdx;
     reg [5:0]   hcpos;
@@ -208,17 +219,39 @@ module vga_render_home_scene (
         in_haz_w     = 1'b0;
         haz_bg_w     = 12'hD11;
         haz_txt_en_w = 1'b0;
+        haz_zh_en_w  = 1'b0;
         haz_ch_w     = 8'h20;
+        haz_zh_id_w  = ZH_NONE;
         haz_frow_w   = 4'd0;
+        haz_zh_row_w = 4'd0;
         haz_fcol_w   = 3'd0;
+        haz_zh_col_w = 4'd0;
         hdx          = 11'd0;
         hcpos        = 6'd0;
 
         if (in_glass_w && t_high_r && (y < 10'd128)) begin
             in_haz_w = 1'b1;
             haz_bg_w = ((x[4:0] + y[4:0]) & 5'h10) ? 12'hD11 : 12'h300;
-            // 居中文字 (40 字符 x 8 = 320px -> x = 480..799, y = 110..121)
-            if ((y >= 10'd110) && (y < 10'd122) && (x >= 11'd480) && (x < 11'd800)) begin
+            if (lang_zh) begin
+                // 中文居中: "高温过热告警·自动散热已启动" (14 字 x 16 = 224px -> x = 528..751, y = 108..123)
+                if ((y >= 10'd108) && (y < 10'd124) && (x >= 11'd528) && (x < 11'd752)) begin
+                    hdx          = x - 11'd528;
+                    haz_zh_col_w = hdx[3:0];
+                    haz_zh_row_w = y - 10'd108;
+                    haz_zh_en_w  = 1'b1;
+                    case (hdx[7:4])
+                        4'd0:  haz_zh_id_w = ZH_GAO2;  4'd1:  haz_zh_id_w = ZH_WEN2;
+                        4'd2:  haz_zh_id_w = ZH_GUO;   4'd3:  haz_zh_id_w = ZH_RE;
+                        4'd4:  haz_zh_id_w = ZH_GAO;   4'd5:  haz_zh_id_w = ZH_JING3;
+                        4'd6:  haz_zh_id_w = ZH_DIAN;  4'd7:  haz_zh_id_w = ZH_ZI;
+                        4'd8:  haz_zh_id_w = ZH_DONG;  4'd9:  haz_zh_id_w = ZH_SAN;
+                        4'd10: haz_zh_id_w = ZH_RE;    4'd11: haz_zh_id_w = ZH_YI2;
+                        4'd12: haz_zh_id_w = ZH_QI;    4'd13: haz_zh_id_w = ZH_DONG;
+                        default: haz_zh_id_w = ZH_NONE;
+                    endcase
+                end
+            end else if ((y >= 10'd110) && (y < 10'd122) && (x >= 11'd480) && (x < 11'd800)) begin
+                // 英文居中 (40 字符 x 8 = 320px -> x = 480..799, y = 110..121)
                 hdx          = x - 11'd480;
                 hcpos        = hdx[8:3];
                 haz_fcol_w   = hdx[2:0];
@@ -617,9 +650,13 @@ module vga_render_home_scene (
     reg        in_haz_s1, in_haz_s2, in_haz_s3;
     reg [11:0] haz_bg_s1, haz_bg_s2;
     reg        haz_txt_en_s1, haz_txt_en_s2;
+    reg        haz_zh_en_s1_r, haz_zh_en_s2;
     reg [7:0]  haz_ch_s1;
+    reg [8:0]  haz_zh_id_s1_r;
     reg [3:0]  haz_frow_s1;
+    reg [3:0]  haz_zh_row_s1_r;
     reg [2:0]  haz_fcol_s1, haz_fcol_s2;
+    reg [3:0]  haz_zh_col_s1, haz_zh_col_s2;
 
     wire [31:0] rom_word_s2;
 
@@ -632,8 +669,12 @@ module vga_render_home_scene (
     assign haz_font_en_s1  = haz_txt_en_s1;
     assign haz_font_ch_s1  = haz_ch_s1;
     assign haz_font_row_s1 = {1'b0, haz_frow_s1};
+    assign haz_zh_en_s1    = haz_zh_en_s1_r;
+    assign haz_zh_id_s1    = haz_zh_id_s1_r;
+    assign haz_zh_row_s1   = haz_zh_row_s1_r;
 
-    wire [1:0] haz_aa_s2 = haz_txt_en_s2 ? font_sm_s2[{3'd7 - haz_fcol_s2, 1'b0} +: 2] : 2'd0;
+    wire [1:0] haz_aa_s2 = haz_zh_en_s2  ? (font_zh_s2[4'd15 - haz_zh_col_s2] ? 2'd3 : 2'd0) :
+                           haz_txt_en_s2 ? font_sm_s2[{3'd7 - haz_fcol_s2, 1'b0} +: 2] : 2'd0;
     function [11:0] haz_blend_aa;
         input [11:0] bg;
         input [1:0]  aa;
@@ -815,9 +856,13 @@ module vga_render_home_scene (
             in_haz_s1      <= 1'b0;  in_haz_s2      <= 1'b0; in_haz_s3 <= 1'b0;
             haz_bg_s1      <= 12'h0; haz_bg_s2      <= 12'h0;
             haz_txt_en_s1  <= 1'b0;  haz_txt_en_s2  <= 1'b0;
+            haz_zh_en_s1_r <= 1'b0;  haz_zh_en_s2   <= 1'b0;
             haz_ch_s1      <= 8'h20;
+            haz_zh_id_s1_r <= 9'd0;
             haz_frow_s1    <= 4'd0;
+            haz_zh_row_s1_r<= 4'd0;
             haz_fcol_s1    <= 3'd0;  haz_fcol_s2    <= 3'd0;
+            haz_zh_col_s1  <= 4'd0;  haz_zh_col_s2  <= 4'd0;
             scene_base_s3  <= 12'h0;
             haz_rgb_s3     <= 12'h0;
         end else begin
@@ -838,9 +883,13 @@ module vga_render_home_scene (
             in_haz_s1      <= in_haz_w;
             haz_bg_s1      <= haz_bg_w;
             haz_txt_en_s1  <= haz_txt_en_w;
+            haz_zh_en_s1_r <= haz_zh_en_w;
             haz_ch_s1      <= haz_ch_w;
+            haz_zh_id_s1_r <= haz_zh_id_w;
             haz_frow_s1    <= haz_frow_w;
+            haz_zh_row_s1_r<= haz_zh_row_w;
             haz_fcol_s1    <= haz_fcol_w;
+            haz_zh_col_s1  <= haz_zh_col_w;
 
             sx_sub_s2      <= sx_sub_s1;
             in_glass_s2    <= in_glass_s1;
@@ -858,7 +907,9 @@ module vga_render_home_scene (
             in_haz_s2      <= in_haz_s1;
             haz_bg_s2      <= haz_bg_s1;
             haz_txt_en_s2  <= haz_txt_en_s1;
+            haz_zh_en_s2   <= haz_zh_en_s1_r;
             haz_fcol_s2    <= haz_fcol_s1;
+            haz_zh_col_s2  <= haz_zh_col_s1;
 
             in_haz_s3      <= in_haz_s2;
             haz_rgb_s3     <= haz_blend_aa(haz_bg_s2, haz_aa_s2);

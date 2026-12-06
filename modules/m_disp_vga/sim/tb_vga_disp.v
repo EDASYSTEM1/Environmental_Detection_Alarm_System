@@ -22,10 +22,16 @@ module tb_vga_disp;
     reg               ddr_scene_ready = 1'b0;
     reg        [3:0]  ddr_scene_id    = 4'd0;
     reg               ddr_loading     = 1'b0;
+    reg               ddr_voice_ready = 1'b1;
+    reg        [2:0]  eff_fault_detail = 3'b000;
+    reg        [2:0]  test_conflict    = 3'b000;
+    reg        [1:0]  audio_phase      = 2'd0;
+    reg        [3:0]  buzz_pattern_id  = 4'd0;
 
     wire signed [15:0] t_min_x10, t_max_x10;
     wire        [15:0] h_min_x10, h_max_x10, l_min, l_max;
-    wire               cfg_buzz_en, cfg_global_mute, home_box_id_out;
+    wire               cfg_buzz_en, cfg_global_mute, cfg_lang_zh, cfg_test_mode, home_box_id_out;
+    wire        [1:0]  cfg_audio_mode;
     wire [3:0]         vga_r, vga_g, vga_b;
     wire               vga_hs, vga_vs;
 
@@ -61,6 +67,10 @@ module tb_vga_disp;
         .wr_data         (128'd0),
         .wr_full         (ddr_wr_full),
         .ddr_calib_done  (ddr_calib_done),
+        .aud_rd_req      (1'b0),
+        .aud_rd_addr     (27'd0),
+        .aud_rd_ack      (),
+        .aud_rd_data     (),
         .pix_clk         (vga_pix_clk),
         .pix_rst         (vga_pix_rst),
         .vga_rd_en       (vga_ddr_rd_en),
@@ -101,27 +111,35 @@ module tb_vga_disp;
         .sensor_status   (sensor_status),
         .sw              (sw),
         .btn             (btn),
-        .ddr_scene_ready (ddr_scene_ready),
-        .ddr_scene_id    (ddr_scene_id),
-        .ddr_loading     (ddr_loading),
-        .vga_pix_clk     (vga_pix_clk),
-        .vga_pix_rst     (vga_pix_rst),
-        .vga_ddr_rd_en   (vga_ddr_rd_en),
-        .vga_ddr_slot    (vga_ddr_slot),
-        .vga_x           (vga_x),
-        .vga_y           (vga_y),
-        .vga_g_bot       (vga_g_bot),
+        .ddr_scene_ready  (ddr_scene_ready),
+        .ddr_scene_id     (ddr_scene_id),
+        .ddr_loading      (ddr_loading),
+        .ddr_voice_ready  (ddr_voice_ready),
+        .eff_fault_detail (eff_fault_detail),
+        .test_conflict    (test_conflict),
+        .audio_phase      (audio_phase),
+        .buzz_pattern_id  (buzz_pattern_id),
+        .vga_pix_clk      (vga_pix_clk),
+        .vga_pix_rst      (vga_pix_rst),
+        .vga_ddr_rd_en    (vga_ddr_rd_en),
+        .vga_ddr_slot     (vga_ddr_slot),
+        .vga_x            (vga_x),
+        .vga_y            (vga_y),
+        .vga_g_bot        (vga_g_bot),
         .vga_ddr_ripple_dx (vga_ddr_ripple_dx),
-        .vga_ddr_pix_s2  (vga_ddr_pix_s2),
-        .t_min_x10       (t_min_x10),
-        .t_max_x10       (t_max_x10),
-        .h_min_x10       (h_min_x10),
-        .h_max_x10       (h_max_x10),
-        .l_min           (l_min),
-        .l_max           (l_max),
-        .cfg_buzz_en     (cfg_buzz_en),
-        .cfg_global_mute (cfg_global_mute),
-        .home_box_id_out (home_box_id_out),
+        .vga_ddr_pix_s2   (vga_ddr_pix_s2),
+        .t_min_x10        (t_min_x10),
+        .t_max_x10        (t_max_x10),
+        .h_min_x10        (h_min_x10),
+        .h_max_x10        (h_max_x10),
+        .l_min            (l_min),
+        .l_max            (l_max),
+        .cfg_buzz_en      (cfg_buzz_en),
+        .cfg_global_mute  (cfg_global_mute),
+        .cfg_lang_zh      (cfg_lang_zh),
+        .cfg_test_mode    (cfg_test_mode),
+        .cfg_audio_mode   (cfg_audio_mode),
+        .home_box_id_out  (home_box_id_out),
         .vga_r           (vga_r),
         .vga_g           (vga_g),
         .vga_b           (vga_b),
@@ -293,7 +311,7 @@ module tb_vga_disp;
         check("H_TOTAL == 1650", line_pix_cnt == 1650);
         check("HS width == 40",  hs_high_cnt  == 40);
 
-        if (!$test$plusargs("FX_A") && !$test$plusargs("FX_B") && !$test$plusargs("FX_P") && !$test$plusargs("S8_VIS")) begin : std_ui_blk
+        if (!$test$plusargs("FX_A") && !$test$plusargs("FX_B") && !$test$plusargs("FX_P") && !$test$plusargs("S8_VIS") && !$test$plusargs("STAGE10_VIS")) begin : std_ui_blk
         // 2) 切至界面 1 (DATA ALL · DARK) 并注入波形波动
         press_btn(4); // BTNR -> Page 1 (DATA ALL)
         // 先跑 2 帧完成首帧预填与波形推进
@@ -882,6 +900,155 @@ module tb_vga_disp;
             scan_frame_and_optionally_dump("s8_06_data_all_step_edit.ppm", dump_ppm,
                 frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
             check("S8_06 data step edit ok", blank_nonzero == 0);
+        end
+
+        // ====================================================================
+        // 阶段 9C 视觉验收导出 (+STAGE9_GALLERY +DUMP_PPM)
+        // ====================================================================
+        if ($test$plusargs("STAGE9_GALLERY")) begin : s9_gallery_blk
+            integer fi;
+            $display("  [info] Running +STAGE9_GALLERY (bilingual ZH/EN + 04 TEST + 2x bold conflict)...");
+
+            // 1) 03 CONFIG 中文界面 (SW[14]=1, SW[13]=0)
+            @(negedge clk);
+            sw = 16'b0_1_0_0_0_1_111_000000_1; // SW[14]=1(ZH), SW[10]=1(BZ)
+            eff_fault_detail = 3'b000; test_conflict = 3'b000;
+            audio_phase = 2'd0; buzz_pattern_id = 4'd0; ddr_voice_ready = 1'b1;
+            repeat (5) @(negedge clk);
+            // 翻到 page 2 (03 CONFIG)
+            while (dut.page_id_sys != 2'd2) press_btn(4);
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s9_01_config_zh.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S9_01 config ZH ok", blank_nonzero == 0 && body_nonzero > 5000);
+
+            // 2) 04 TEST 中文正常态 (SW[13]=1 自动跳入 04 TEST, SW[0]=1 全屏蔽正常)
+            @(negedge clk);
+            sw = 16'b0_1_1_0_0_1_111_000000_1;
+            temp_x10 = 16'sd240; humi_x10 = 16'd550; lux = 16'd365;
+            alarm_level = 4'd0; alarm_src = 4'd0; alarm_detail = 6'd0;
+            eff_fault_detail = 3'b000; test_conflict = 3'b000;
+            audio_phase = 2'd0; buzz_pattern_id = 4'd0; ddr_voice_ready = 1'b1;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s9_02_test_zh_normal.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S9_02 test ZH normal ok", blank_nonzero == 0 && dut.p_page_id == 2'd3);
+
+            // 3) 04 TEST 中文同轴冲突 2x 大字加粗告警 (温度高低同开 + 湿度偏高 + 声学语音播报中)
+            @(negedge clk);
+            sw = 16'b0_1_1_0_0_1_111_00_01_11_0; // SW[0]=0, SW[1:2]=11(温冲突), SW[3]=1(湿高)
+            temp_x10 = 16'sd355; humi_x10 = 16'd870; lux = 16'd365;
+            alarm_level = 4'd2; alarm_src = 4'b0011; alarm_detail = 6'b000101;
+            eff_fault_detail = 3'b000; test_conflict = 3'b001; // t_conflict
+            audio_phase = 2'd2; buzz_pattern_id = 4'd5; ddr_voice_ready = 1'b1;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s9_03_test_zh_conflict.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S9_03 test ZH conflict ok", blank_nonzero == 0);
+
+            // 4) 04 TEST 英文同轴冲突 2x 大字加粗告警 + 无卡警笛兜底态
+            @(negedge clk);
+            sw = 16'b0_0_1_0_0_1_111_00_11_11_0; // SW[14]=0(EN), T+H 冲突
+            test_conflict = 3'b011; audio_phase = 2'd1; buzz_pattern_id = 4'd5; ddr_voice_ready = 1'b0;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s9_04_test_en_conflict.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S9_04 test EN conflict ok", blank_nonzero == 0);
+        end
+
+        // ====================================================================
+        // 阶段 10 视觉验收导出 (+STAGE10_VIS +DUMP_PPM)
+        //   覆盖：全四页中文 + 设置页 (SWxx) 提示 + 单路离线隔离 (3'b100 / 3'b001)
+        // ====================================================================
+        if ($test$plusargs("STAGE10_VIS")) begin : s10_vis_blk
+            integer fi;
+            $display("  [info] Running +STAGE10_VIS (full ZH 4-page + SW hints + per-channel fault isolation)...");
+
+            // 预热 3 帧，让三路历史曲线完成首次预填并注入波动
+            @(negedge clk);
+            sw = 16'b0_1_0_0_0_1_0000000000; // SW[14]=1(ZH), SW[10]=1(BUZZ ON), SW[15]=0(DARK)
+            temp_x10 = 16'sd253; humi_x10 = 16'd550; lux = 16'd320;
+            alarm_level = 4'd0; alarm_src = 4'd0; alarm_detail = 6'd0;
+            eff_fault_detail = 3'b000; test_conflict = 3'b000;
+            audio_phase = 2'd0; buzz_pattern_id = 4'd0; ddr_voice_ready = 1'b1;
+            for (fi = 0; fi < 3; fi = fi + 1) begin
+                wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk);
+                temp_x10 = temp_x10 + 16'sd12;
+                humi_x10 = humi_x10 + 16'd20;
+                lux      = lux + 16'd35;
+            end
+
+            // 1) 01 HOME 中文标准底座 + 过热横幅 + 风扇散热 (验证顶部双行铭牌/灯阵/执行器槽/侧壁/标准底座/过热横幅)
+            @(negedge clk);
+            while (dut.page_id_sys != 2'd0) press_btn(4);
+            temp_x10 = 16'sd365; humi_x10 = 16'd550; lux = 16'd380;
+            alarm_level = 4'd2; alarm_src = 4'b0001; alarm_detail = 6'b000001;
+            eff_fault_detail = 3'b000;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_01_home_zh_std.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_01 home ZH std overheat ok", blank_nonzero == 0 && dut.p_fan_on == 1'b1);
+
+            // 2) 01 HOME 中文极简底座 + BOX-02 + 仅光照离线 (fault_detail = 3'b100)
+            press_btn(1); // BOX-01 -> BOX-02
+            press_btn(0); // std -> compact
+            @(negedge clk);
+            temp_x10 = 16'sd253; humi_x10 = 16'd550; lux = 16'd0;
+            alarm_level = 4'd3; alarm_src = 4'b1000; alarm_detail = 6'd0;
+            eff_fault_detail = 3'b100; // 仅光照离线
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_02_home_zh_compact_lux_off.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_02 home ZH compact lux-off ok", blank_nonzero == 0 && dut.p_home_hud_compact == 1'b1);
+            press_btn(0); // compact -> std
+            press_btn(1); // BOX-02 -> BOX-01
+
+            // 3) 02 DATA 中文总览 + 仅温度离线 (fault_detail = 3'b001)，湿度与光照正常显示与绘图
+            press_btn(4); // HOME -> DATA (ALL)
+            @(negedge clk);
+            temp_x10 = 16'sd0; humi_x10 = 16'd580; lux = 16'd390;
+            alarm_level = 4'd3; alarm_src = 4'b1000; alarm_detail = 6'd0;
+            eff_fault_detail = 3'b001; // 仅温度离线
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_03_data_zh_all_temp_off.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_03 data ZH all temp-off ok", blank_nonzero == 0 && dut.p_page_id == 2'd1);
+
+            // 4) 02 DATA 中文单通道温度详图 + 编辑态 (edit_slot=0 温上限)
+            @(negedge clk);
+            temp_x10 = 16'sd268; humi_x10 = 16'd580; lux = 16'd390;
+            alarm_level = 4'd0; alarm_src = 4'd0; alarm_detail = 6'd0;
+            eff_fault_detail = 3'b000;
+            press_btn(2); // BTND -> TEMP DETAIL (data_view=1)
+            press_btn(0); // BTNC -> EDIT LOCK (slot=0)
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_04_data_zh_detail_edit.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_04 data ZH detail edit ok", blank_nonzero == 0 && dut.p_edit_mode == 1'b1);
+            press_btn(0); // exit edit
+
+            // 5) 03 CONFIG 中文 + 5 个 (SWxx) 提示 + 右侧全中文 + 仅光照离线 (3'b100) + 过热风扇/干旱加湿仍激活
+            press_btn(4); // DATA -> CONFIG
+            @(negedge clk);
+            temp_x10 = 16'sd365; humi_x10 = 16'd220; lux = 16'd0;
+            alarm_level = 4'd3; alarm_src = 4'b1011; alarm_detail = 6'b101001; // l_low + h_low + t_high
+            eff_fault_detail = 3'b100; // 仅光照离线 -> LED 保持待机, FAN/HUMID 正常联动
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_05_config_zh_lux_off.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_05 config ZH lux-off ok", blank_nonzero == 0 && !dut.p_led_on && dut.p_fan_on && dut.p_humid_on);
+
+            // 6) 04 TEST 中文 (验证右侧声学面板报警等级 L2 越限 + 节拍#5 四急)
+            @(negedge clk);
+            sw = 16'b0_1_1_0_0_1_111_000101_0; // SW[14]=1(ZH), SW[13]=1(TEST), SW[10]=1(BZ)
+            temp_x10 = 16'sd355; humi_x10 = 16'd870; lux = 16'd365;
+            alarm_level = 4'd2; alarm_src = 4'b0011; alarm_detail = 6'b000101;
+            eff_fault_detail = 3'b000; test_conflict = 3'b000;
+            audio_phase = 2'd2; buzz_pattern_id = 4'd5; ddr_voice_ready = 1'b1;
+            for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
+            scan_frame_and_optionally_dump("s10_06_test_zh.ppm", dump_ppm,
+                frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
+            check("S10_06 test ZH ok", blank_nonzero == 0 && dut.p_page_id == 2'd3);
         end
 
         $display("=====================================================");

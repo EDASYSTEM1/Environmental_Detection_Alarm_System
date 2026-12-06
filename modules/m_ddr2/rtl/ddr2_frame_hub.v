@@ -28,6 +28,12 @@ module ddr2_frame_hub (
     output wire         wr_full,
     output wire         ddr_calib_done,  // 同步至 sys_clk 的 DDR2 初始化完成标志
 
+    // 100 MHz 音频单 Burst 读侧（阶段 9B：优先级 VGA > 音频 > TF 写）
+    input  wire         aud_rd_req,      // 1 拍读请求脉冲（需在空闲时发起）
+    input  wire [26:0]  aud_rd_addr,     // 16-bit halfword 地址（8 对齐，基址 27'h0C0_0000）
+    output reg          aud_rd_ack,      // 1 拍读完成脉冲（sys_clk 域）
+    output reg  [127:0] aud_rd_data,     // 16 字节 8-bit PCM 音频突发
+
     // 74.25 MHz VGA 扫描读取侧
     input  wire         pix_clk,
     input  wire         pix_rst,
@@ -248,6 +254,45 @@ module ddr2_frame_hub (
     assign vga_underrun   = underrun_sync[1];
 
     // ========================================================================
+    // 2.5 音频单 Burst 读握手（sys_clk 100 MHz <-> ui_clk 81.25 MHz）
+    // ========================================================================
+    reg         aud_busy_sys;
+    reg         aud_req_tog_sys;
+    reg [26:0]  aud_req_addr_sys;
+    (* ASYNC_REG = "TRUE" *) reg [2:0] aud_ack_sync;
+    reg         aud_ack_tog_ui;
+    reg [127:0] aud_rd_data_ui;
+
+    wire aud_ack_pulse_sys = (aud_ack_sync[2] ^ aud_ack_sync[1]);
+
+    always @(posedge sys_clk) begin
+        if (sys_rst) begin
+            aud_busy_sys     <= 1'b0;
+            aud_req_tog_sys  <= 1'b0;
+            aud_req_addr_sys <= 27'd0;
+            aud_ack_sync     <= 3'b000;
+            aud_rd_ack       <= 1'b0;
+            aud_rd_data      <= 128'd0;
+        end else begin
+            aud_ack_sync <= {aud_ack_sync[1:0], aud_ack_tog_ui};
+            aud_rd_ack   <= 1'b0;
+
+            if (aud_ack_pulse_sys) begin
+                aud_busy_sys <= 1'b0;
+                aud_rd_ack   <= 1'b1;
+                aud_rd_data  <= aud_rd_data_ui;
+            end else if (aud_rd_req && !aud_busy_sys && ddr_calib_done) begin
+                aud_busy_sys     <= 1'b1;
+                aud_req_addr_sys <= aud_rd_addr;
+                aud_req_tog_sys  <= ~aud_req_tog_sys;
+            end
+        end
+    end
+
+    (* ASYNC_REG = "TRUE" *) reg [2:0] aud_req_sync;
+    wire aud_req_pulse_ui = (aud_req_sync[2] ^ aud_req_sync[1]);
+
+    // ========================================================================
     // 3. 64x155 格雷码异步写 FIFO（sys_clk 100 MHz -> ui_clk 81.25 MHz）
     // ========================================================================
     (* ram_style = "block" *) reg [154:0] wfifo_mem [0:63];
@@ -417,6 +462,8 @@ module ddr2_frame_hub (
     localparam [2:0] ARB_RD_WAIT  = 3'd2;
     localparam [2:0] ARB_WR_FETCH = 3'd3;
     localparam [2:0] ARB_WR_ISSUE = 3'd4;
+    localparam [2:0] ARB_AUD_CMD  = 3'd5;
+    localparam [2:0] ARB_AUD_WAIT = 3'd6;
 
     reg [2:0]  arb_state;
     reg        ui_bank_r;
@@ -426,6 +473,9 @@ module ddr2_frame_hub (
     reg        rd_pend_req;
     reg [26:0] rd_pend_addr;
     reg        rd_pend_bank;
+
+    reg        aud_pend_req;
+    reg [26:0] aud_pend_addr;
 
     reg        wr_cmd_sent;
     reg        wr_wdf_sent;
@@ -450,28 +500,34 @@ module ddr2_frame_hub (
 
     always @(posedge ui_clk) begin
         if (ui_clk_sync_rst) begin
-            ui_req_sync   <= 3'b000;
-            arb_state     <= ARB_IDLE;
-            ui_bank_r     <= 1'b0;
-            rd_cur_addr   <= 27'd0;
-            rd_cmd_cnt    <= 8'd0;
-            rd_data_cnt   <= 8'd0;
-            rd_pend_req   <= 1'b0;
-            rd_pend_addr  <= 27'd0;
-            rd_pend_bank  <= 1'b0;
-            wr_cmd_sent   <= 1'b0;
-            wr_wdf_sent   <= 1'b0;
-            wfifo_pop     <= 1'b0;
-            app_en        <= 1'b0;
-            app_cmd       <= 3'b001;
-            app_addr      <= 27'd0;
-            app_wdf_wren  <= 1'b0;
-            app_wdf_end   <= 1'b0;
-            app_wdf_data  <= 128'd0;
-            ui_underrun_r <= 1'b0;
+            ui_req_sync    <= 3'b000;
+            aud_req_sync   <= 3'b000;
+            aud_pend_req   <= 1'b0;
+            aud_pend_addr  <= 27'd0;
+            aud_ack_tog_ui <= 1'b0;
+            aud_rd_data_ui <= 128'd0;
+            arb_state      <= ARB_IDLE;
+            ui_bank_r      <= 1'b0;
+            rd_cur_addr    <= 27'd0;
+            rd_cmd_cnt     <= 8'd0;
+            rd_data_cnt    <= 8'd0;
+            rd_pend_req    <= 1'b0;
+            rd_pend_addr   <= 27'd0;
+            rd_pend_bank   <= 1'b0;
+            wr_cmd_sent    <= 1'b0;
+            wr_wdf_sent    <= 1'b0;
+            wfifo_pop      <= 1'b0;
+            app_en         <= 1'b0;
+            app_cmd        <= 3'b001;
+            app_addr       <= 27'd0;
+            app_wdf_wren   <= 1'b0;
+            app_wdf_end    <= 1'b0;
+            app_wdf_data   <= 128'd0;
+            ui_underrun_r  <= 1'b0;
         end else begin
-            ui_req_sync <= {ui_req_sync[1:0], req_toggle_pix};
-            wfifo_pop   <= 1'b0;
+            ui_req_sync  <= {ui_req_sync[1:0], req_toggle_pix};
+            aud_req_sync <= {aud_req_sync[1:0], aud_req_tog_sys};
+            wfifo_pop    <= 1'b0;
 
             // 锁存异步行预取请求（若正在读前一行则标记 underrun 并排队）
             if (ui_req_pulse && init_calib_complete) begin
@@ -480,6 +536,12 @@ module ddr2_frame_hub (
                 rd_pend_req  <= 1'b1;
                 rd_pend_addr <= req_line_addr_pix;
                 rd_pend_bank <= req_bank_pix;
+            end
+
+            // 锁存异步音频单 Burst 读请求
+            if (aud_req_pulse_ui && init_calib_complete) begin
+                aud_pend_req  <= 1'b1;
+                aud_pend_addr <= aud_req_addr_sys;
             end
 
             // 读返回计数器
@@ -494,7 +556,7 @@ module ddr2_frame_hub (
                     app_wdf_end  <= 1'b0;
                     if (init_calib_complete) begin
                         if (rd_pend_req) begin
-                            // 严格读优先：立即启动 141 突发整行预取
+                            // 优先级 1：VGA 扫描行预取（141 突发整行）
                             rd_pend_req <= 1'b0;
                             ui_bank_r   <= rd_pend_bank;
                             rd_cur_addr <= rd_pend_addr;
@@ -504,7 +566,15 @@ module ddr2_frame_hub (
                             app_cmd     <= 3'b001; // READ
                             app_addr    <= rd_pend_addr;
                             arb_state   <= ARB_RD_CMD;
+                        end else if (aud_pend_req && !ui_req_pulse) begin
+                            // 优先级 2：音频单 Burst 读（16 字节，极短不阻塞 VGA）
+                            aud_pend_req <= 1'b0;
+                            app_en       <= 1'b1;
+                            app_cmd      <= 3'b001; // READ
+                            app_addr     <= aud_pend_addr;
+                            arb_state    <= ARB_AUD_CMD;
                         end else if (!wfifo_empty && !ui_req_pulse) begin
+                            // 优先级 3：TF 卡写 FIFO
                             wfifo_pop   <= 1'b1;
                             arb_state   <= ARB_WR_FETCH;
                         end
@@ -560,6 +630,22 @@ module ddr2_frame_hub (
                     if ((wr_cmd_sent || (app_en && app_rdy)) &&
                         (wr_wdf_sent || (app_wdf_wren && app_wdf_rdy))) begin
                         arb_state <= ARB_IDLE;
+                    end
+                end
+
+                ARB_AUD_CMD: begin
+                    if (app_en && app_rdy) begin
+                        app_en    <= 1'b0;
+                        arb_state <= ARB_AUD_WAIT;
+                    end
+                end
+
+                ARB_AUD_WAIT: begin
+                    app_en <= 1'b0;
+                    if (app_rd_data_valid) begin
+                        aud_rd_data_ui <= app_rd_data;
+                        aud_ack_tog_ui <= ~aud_ack_tog_ui;
+                        arb_state      <= ARB_IDLE;
                     end
                 end
 

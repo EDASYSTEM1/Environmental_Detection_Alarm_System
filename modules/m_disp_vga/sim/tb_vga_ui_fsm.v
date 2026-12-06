@@ -20,12 +20,14 @@ module tb_vga_ui_fsm;
     wire               edit_limit_mode;
     wire [2:0]         edit_slot;
     wire [2:0]         edit_step_idx;
-    wire [2:0]         setting_cursor;
+    wire [3:0]         setting_cursor;
     wire signed [15:0] t_min_x10, t_max_x10;
     wire        [15:0] h_min_x10, h_max_x10, l_min, l_max;
     wire               auto_react_master;
     wire [1:0]         led_mode, fan_mode, humid_mode;
     wire               cfg_buzz_en, cfg_global_mute, cfg_theme_light;
+    wire [1:0]         cfg_audio_mode;
+    wire               cfg_lang_zh, cfg_test_mode;
 
     vga_ui_fsm #(
         .HOLD_DELAY_CYCLES  (20),
@@ -59,7 +61,10 @@ module tb_vga_ui_fsm;
         .humid_mode        (humid_mode),
         .cfg_buzz_en       (cfg_buzz_en),
         .cfg_global_mute   (cfg_global_mute),
-        .cfg_theme_light   (cfg_theme_light)
+        .cfg_theme_light   (cfg_theme_light),
+        .cfg_audio_mode    (cfg_audio_mode),
+        .cfg_lang_zh       (cfg_lang_zh),
+        .cfg_test_mode     (cfg_test_mode)
     );
 
     integer errors = 0;
@@ -232,10 +237,14 @@ module tb_vga_ui_fsm;
         press_btn(0); // OFF -> AUTO
         check("item 1 LED -> AUTO",      led_mode == 2'd0);
 
-        // 跳到 item 7 (UI THEME): 从 cursor=1 往上 2 格 (1->0->7)
-        press_btn(1);
-        press_btn(1);
-        check("cursor wrap -> 7",        setting_cursor == 3'd7);
+        // 跳到 item 7 (UI THEME): 从 cursor=1 往上 (1->0->10->9->8->7)
+        press_btn(1); // -> 0
+        press_btn(1); // -> 10 (wrap)
+        check("cursor wrap -> 10",       setting_cursor == 4'd10);
+        press_btn(1); // -> 9
+        press_btn(1); // -> 8
+        press_btn(1); // -> 7
+        check("cursor -> 7 (UI THEME)",  setting_cursor == 4'd7);
         press_btn(0); // 菜单软切 theme_light: 0 -> 1
         check("menu toggle theme -> 1",  cfg_theme_light == 1'b1);
 
@@ -310,6 +319,50 @@ module tb_vga_ui_fsm;
             check("hold BTND 3-stage T_MAX-",   t_max_x10 <= (t_before - 16'sd12));
         end
         press_btn(0); // exit edit mode
+
+        // ------------------------------------------------------------------
+        // 阶段 9C：SW[13]/SW[14] 最后操作生效 + 11 项配置 + 04 TEST 自动路由与只读保护
+        // ------------------------------------------------------------------
+        // 1) SW[14] 中英切换
+        @(negedge clk); sw[14] = 1'b1;
+        repeat (3) @(negedge clk);
+        check("SW14=1 -> cfg_lang_zh=1", cfg_lang_zh == 1'b1);
+
+        // 2) SW[13] 0->1 自动跳入 04 TEST (当前在 page 1)
+        @(negedge clk); sw[13] = 1'b1;
+        repeat (3) @(negedge clk);
+        check("SW13 0->1 -> cfg_test_mode=1", cfg_test_mode == 1'b1);
+        check("SW13 0->1 -> auto jump page 3", page_id == 2'd3);
+
+        // 3) 04 TEST 只读保护：BTNU/BTND/BTNC 无动作，BTNR 循环 3 -> 0
+        press_btn(1); // BTNU
+        press_btn(2); // BTND
+        press_btn(0); // BTNC
+        check("04 TEST read-only stays page 3", page_id == 2'd3);
+        press_btn(4); // BTNR -> 0
+        check("test_mode BTNR 3->0", page_id == 2'd0);
+        press_btn(3); // BTNL -> 3
+        check("test_mode BTNL 0->3", page_id == 2'd3);
+
+        // 4) SW[13] 1->0 自动退回 prev_page_id (page 1)
+        @(negedge clk); sw[13] = 1'b0;
+        repeat (3) @(negedge clk);
+        check("SW13 1->0 -> return page 1", page_id == 2'd1);
+
+        // 5) 03 CONFIG 第 8/9/10 项测试 (AUDIO MODE / LANGUAGE / TEST MODE)
+        press_btn(4); // page 1 -> page 2 (03 CONFIG)
+        // 当前 cursor 在 5，按 3 次 BTND -> 8 (AUDIO MODE)
+        press_btn(2); press_btn(2); press_btn(2);
+        check("cursor == 8 (AUDIO MODE)", setting_cursor == 4'd8);
+        press_btn(0); // DUAL(0) -> BUZZ(1)
+        check("AUDIO MODE -> 1 (BUZZ)", cfg_audio_mode == 2'd1);
+        press_btn(2); // cursor -> 9 (LANGUAGE)
+        press_btn(0); // ZH(1) -> EN(0)
+        check("CONFIG soft lang -> 0 (EN)", cfg_lang_zh == 1'b0);
+        press_btn(2); // cursor -> 10 (TEST MODE)
+        press_btn(0); // OFF(0) -> ON(1) -> 自动跳 04 TEST
+        repeat (2) @(negedge clk);
+        check("CONFIG soft test -> page 3", cfg_test_mode == 1'b1 && page_id == 2'd3);
 
         $display("=====================================================");
         if (errors == 0)

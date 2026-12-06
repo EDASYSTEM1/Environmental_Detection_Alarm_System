@@ -17,7 +17,10 @@ module sys_top #(
     parameter integer SD_POWERUP_CYCLES       = 1_000_000,
     parameter integer SD_INIT_HALF_DIV        = 128,
     parameter integer SD_DATA_HALF_DIV        = 2,
-    parameter integer SCENE_DEBOUNCE_CYCLES   = 50_000_000
+    parameter integer SCENE_DEBOUNCE_CYCLES   = 50_000_000,
+    parameter integer TH_AUTO_INIT_SAMPLE     = 1,
+    parameter integer ALS_AUTO_INIT_SAMPLE    = 1,
+    parameter integer ALARM_BOOT_GRACE_TICKS  = 3
 ) (
     input  wire        CLK100MHZ,     // E3   100 MHz
     input  wire        CPU_RESETN,    // C12  复位，低有效
@@ -52,6 +55,10 @@ module sys_top #(
 
     // ---------------- Pmod JD：自制蜂鸣器模块 ----------------
     output wire        BUZZ,
+
+    // ---------------- 板载 3.5 mm PWM 音频口（阶段 9B）----------------
+    output wire        AUD_PWM,
+    output wire        AUD_SD,
 
     // ---------------- 板载 USB-UART（串口上报）----------------
     output wire        UART_TXD,
@@ -142,7 +149,8 @@ module sys_top #(
         .QUARTER_CYCLES       (TH_QUARTER_CYCLES),
         .POWERUP_QUARTERS     (TH_POWERUP_QUARTERS),
         .CONVERSION_QUARTERS  (TH_CONVERSION_QUARTERS),
-        .BUS_TIMEOUT_QUARTERS (TH_BUS_TIMEOUT_QUARTERS)
+        .BUS_TIMEOUT_QUARTERS (TH_BUS_TIMEOUT_QUARTERS),
+        .AUTO_INIT_SAMPLE     (TH_AUTO_INIT_SAMPLE)
     ) u_th_sensor (
         .clk         (CLK100MHZ),
         .rst         (rst),
@@ -161,7 +169,8 @@ module sys_top #(
     wire        ls_valid;
 
     light_sensor #(
-        .HALF_PERIOD_LAST (ALS_HALF_PERIOD_LAST)
+        .HALF_PERIOD_LAST (ALS_HALF_PERIOD_LAST),
+        .AUTO_INIT_SAMPLE (ALS_AUTO_INIT_SAMPLE)
     ) u_light_sensor (
         .clk         (CLK100MHZ),
         .rst         (rst),
@@ -208,12 +217,8 @@ module sys_top #(
     );
 
     // ========================================================================
-    // 4. 报警判定（区间 [MIN, MAX] 模式，保持我方有源蜂鸣器配置 ACTIVE_BUZZER = 1）
+    // 3.5 全局硬拨码测试注入与冲突检测（阶段 9A）
     // ========================================================================
-    wire [3:0]         alarm_level;
-    wire [3:0]         alarm_src;
-    wire [5:0]         alarm_detail;
-
     wire signed [15:0] cfg_t_min_x10;
     wire signed [15:0] cfg_t_max_x10;
     wire        [15:0] cfg_h_min_x10;
@@ -222,36 +227,142 @@ module sys_top #(
     wire        [15:0] cfg_l_max;
     wire               cfg_buzz_en;
     wire               cfg_global_mute;
+    wire               cfg_lang_zh;
+    wire               cfg_test_mode;
+    wire        [1:0]  cfg_audio_mode;
+
+    wire signed [15:0] eff_temp_x10;
+    wire        [15:0] eff_humi_x10;
+    wire        [15:0] eff_lux;
+    wire        [7:0]  eff_sensor_status;
+    wire        [2:0]  eff_fault_detail;
+    wire        [2:0]  test_conflict;
+
+    env_test_mux u_test_mux (
+        .clk               (CLK100MHZ),
+        .rst               (rst),
+        .cfg_test_mode     (cfg_test_mode),
+        .sw_test           (sw_sync[9:0]),
+        .raw_temp_x10      (temp_x10),
+        .raw_humi_x10      (humi_x10),
+        .raw_lux           (lux),
+        .raw_sensor_status (sensor_status),
+        .t_min_x10         (cfg_t_min_x10),
+        .t_max_x10         (cfg_t_max_x10),
+        .h_min_x10         (cfg_h_min_x10),
+        .h_max_x10         (cfg_h_max_x10),
+        .l_min             (cfg_l_min),
+        .l_max             (cfg_l_max),
+        .eff_temp_x10      (eff_temp_x10),
+        .eff_humi_x10      (eff_humi_x10),
+        .eff_lux           (eff_lux),
+        .eff_sensor_status (eff_sensor_status),
+        .eff_fault_detail  (eff_fault_detail),
+        .test_conflict     (test_conflict)
+    );
+
+    // ========================================================================
+    // 4. 报警判定与中央声学调度（保持我方有源蜂鸣器配置 ACTIVE_BUZZER = 1）
+    // ========================================================================
+    wire [3:0]         alarm_level;
+    wire [3:0]         alarm_src;
+    wire [5:0]         alarm_detail;
+    wire [2:0]         alarm_fault_detail;
+    wire               voice_play;
+    wire               voice_done;
+    wire               voice_abort_clip;
+    wire [2:0]         snap_event_type;
+    wire [2:0]         snap_fault_detail;
+    wire [5:0]         snap_alarm_detail;
+    wire [1:0]         audio_phase;
+    wire [3:0]         buzz_pattern_id;
+    wire [6:0]         voice_clip_id;
+    wire               voice_fallback;
+    wire               aud_rd_req;
+    wire [26:0]        aud_rd_addr;
+    wire               aud_rd_ack;
+    wire [127:0]       aud_rd_data;
+    wire               voice_idx_we;
+    wire [6:0]         voice_idx_addr;
+    wire [63:0]        voice_idx_data;
+    wire               ddr_voice_ready;
+    wire               aud_pwm_bit;
 
     wire [15:0] alarm_led;
 
     alarm_ctrl #(
-        .CLK_HZ        (CLK_HZ),
-        .ACTIVE_BUZZER (1)
+        .CLK_HZ           (CLK_HZ),
+        .ACTIVE_BUZZER    (1),
+        .BOOT_GRACE_TICKS (ALARM_BOOT_GRACE_TICKS)
     ) u_alarm_ctrl (
-        .clk             (CLK100MHZ),
-        .rst             (rst),
-        .sample_tick     (tick_1hz),
-        .temp_x10        (temp_x10),
-        .humi_x10        (humi_x10),
-        .lux             (lux),
-        .sensor_status   (sensor_status),
-        .sw              (sw_sync),
-        .btn             (btn_db),
-        .t_min_x10       (cfg_t_min_x10),
-        .t_max_x10       (cfg_t_max_x10),
-        .h_min_x10       (cfg_h_min_x10),
-        .h_max_x10       (cfg_h_max_x10),
-        .l_min           (cfg_l_min),
-        .l_max           (cfg_l_max),
-        .cfg_buzz_en     (cfg_buzz_en),
-        .cfg_global_mute (cfg_global_mute),
-        .alarm_level     (alarm_level),
-        .alarm_src       (alarm_src),
-        .alarm_detail    (alarm_detail),
-        .led             (alarm_led),
-        .buzz            (BUZZ)
+        .clk               (CLK100MHZ),
+        .rst               (rst),
+        .sample_tick       (tick_1hz),
+        .tick_1khz         (tick_1khz),
+        .temp_x10          (eff_temp_x10),
+        .humi_x10          (eff_humi_x10),
+        .lux               (eff_lux),
+        .sensor_status     (eff_sensor_status),
+        .fault_detail_in   (eff_fault_detail),
+        .cfg_test_mode     (cfg_test_mode),
+        .t_min_x10         (cfg_t_min_x10),
+        .t_max_x10         (cfg_t_max_x10),
+        .h_min_x10         (cfg_h_min_x10),
+        .h_max_x10         (cfg_h_max_x10),
+        .l_min             (cfg_l_min),
+        .l_max             (cfg_l_max),
+        .cfg_buzz_en       (cfg_buzz_en),
+        .cfg_global_mute   (cfg_global_mute),
+        .cfg_audio_mode    (cfg_audio_mode),
+        .voice_done        (voice_done),
+        .voice_play        (voice_play),
+        .voice_abort_clip  (voice_abort_clip),
+        .snap_event_type   (snap_event_type),
+        .snap_fault_detail (snap_fault_detail),
+        .snap_alarm_detail (snap_alarm_detail),
+        .audio_phase       (audio_phase),
+        .buzz_pattern_id   (buzz_pattern_id),
+        .alarm_level       (alarm_level),
+        .alarm_src         (alarm_src),
+        .alarm_detail      (alarm_detail),
+        .fault_detail      (alarm_fault_detail),
+        .led               (alarm_led),
+        .buzz              (BUZZ)
     );
+
+    audio_voice_player #(
+        .CLK_HZ      (CLK_HZ),
+        .SAMPLE_RATE (16000)
+    ) u_voice_player (
+        .clk               (CLK100MHZ),
+        .rst               (rst),
+        .voice_play        (voice_play),
+        .voice_abort_clip  (voice_abort_clip),
+        .snap_event_type   (snap_event_type),
+        .snap_fault_detail (snap_fault_detail),
+        .snap_alarm_detail (snap_alarm_detail),
+        .cfg_lang_zh       (cfg_lang_zh),
+        .cfg_audio_mode    (cfg_audio_mode),
+        .temp_x10          (eff_temp_x10),
+        .humi_x10          (eff_humi_x10),
+        .lux               (eff_lux),
+        .voice_idx_we      (voice_idx_we),
+        .voice_idx_addr    (voice_idx_addr),
+        .voice_idx_data    (voice_idx_data),
+        .ddr_voice_ready   (ddr_voice_ready),
+        .aud_rd_req        (aud_rd_req),
+        .aud_rd_addr       (aud_rd_addr),
+        .aud_rd_ack        (aud_rd_ack),
+        .aud_rd_data       (aud_rd_data),
+        .voice_done        (voice_done),
+        .voice_clip_id     (voice_clip_id),
+        .voice_fallback    (voice_fallback),
+        .aud_pwm_bit       (aud_pwm_bit),
+        .aud_sd            (AUD_SD)
+    );
+
+    // Nexys A7 3.5 mm 三态开漏降噪输出
+    assign AUD_PWM = aud_pwm_bit ? 1'bz : 1'b0;
 
     // ========================================================================
     // 4.5 板载 128 MiB DDR2 帧缓存 + microSD (TF) 多帧动效预加载子系统
@@ -293,6 +404,10 @@ module sys_top #(
         .wr_data         (ddr_wr_data),
         .wr_full         (ddr_wr_full),
         .ddr_calib_done  (ddr_calib_done),
+        .aud_rd_req      (aud_rd_req),
+        .aud_rd_addr     (aud_rd_addr),
+        .aud_rd_ack      (aud_rd_ack),
+        .aud_rd_data     (aud_rd_data),
         .pix_clk         (vga_pix_clk),
         .pix_rst         (vga_pix_rst),
         .vga_rd_en       (vga_ddr_rd_en),
@@ -337,11 +452,11 @@ module sys_top #(
         .sd_sck          (SD_SCK),
         .sd_mosi         (SD_MOSI),
         .sd_reset        (SD_RESET),
-        .temp_x10        (temp_x10),
-        .humi_x10        (humi_x10),
-        .lux             (lux),
+        .temp_x10        (eff_temp_x10),
+        .humi_x10        (eff_humi_x10),
+        .lux             (eff_lux),
         .adc_raw         (adc_raw),
-        .sensor_status   (sensor_status),
+        .sensor_status   (eff_sensor_status),
         .data_ok         (data_ok),
         .alarm_level     (alarm_level),
         .alarm_src       (alarm_src),
@@ -353,6 +468,10 @@ module sys_top #(
         .ddr_scene_ready (ddr_scene_ready),
         .ddr_scene_id    (ddr_scene_id),
         .ddr_loading     (ddr_loading),
+        .voice_idx_we    (voice_idx_we),
+        .voice_idx_addr  (voice_idx_addr),
+        .voice_idx_data  (voice_idx_data),
+        .ddr_voice_ready (ddr_voice_ready),
         .status_led      (sd_status)
     );
 
@@ -367,12 +486,12 @@ module sys_top #(
         .rst           (rst),
         .tick_10hz     (tick_10hz),
         .tick_1khz     (tick_1khz),
-        .temp_x10      (temp_x10),
-        .humi_x10      (humi_x10),
-        .lux           (lux),
+        .temp_x10      (eff_temp_x10),
+        .humi_x10      (eff_humi_x10),
+        .lux           (eff_lux),
         .alarm_level   (alarm_level),
         .alarm_src     (alarm_src),
-        .sensor_status (sensor_status),
+        .sensor_status (eff_sensor_status),
         .oled_cs       (OLED_CS),
         .oled_sdin     (OLED_SDIN),
         .oled_sclk     (OLED_SCLK),
@@ -385,36 +504,44 @@ module sys_top #(
     vga_disp u_disp_vga (
         .clk             (CLK100MHZ),
         .rst             (rst),
-        .temp_x10        (temp_x10),
-        .humi_x10        (humi_x10),
-        .lux             (lux),
+        .temp_x10        (eff_temp_x10),
+        .humi_x10        (eff_humi_x10),
+        .lux             (eff_lux),
         .alarm_level     (alarm_level),
         .alarm_src       (alarm_src),
         .alarm_detail    (alarm_detail),
-        .sensor_status   (sensor_status),
+        .sensor_status   (eff_sensor_status),
         .sw              (sw_sync),
         .btn             (btn_db),
-        .ddr_scene_ready (ddr_scene_ready),
-        .ddr_scene_id    (ddr_scene_id),
-        .ddr_loading     (ddr_loading),
-        .vga_pix_clk     (vga_pix_clk),
-        .vga_pix_rst     (vga_pix_rst),
-        .vga_ddr_rd_en   (vga_ddr_rd_en),
-        .vga_ddr_slot    (vga_ddr_slot),
-        .vga_x           (vga_x),
-        .vga_y           (vga_y),
-        .vga_g_bot       (vga_g_bot),
+        .ddr_scene_ready  (ddr_scene_ready),
+        .ddr_scene_id     (ddr_scene_id),
+        .ddr_loading      (ddr_loading),
+        .ddr_voice_ready  (ddr_voice_ready),
+        .eff_fault_detail (eff_fault_detail),
+        .test_conflict    (test_conflict),
+        .audio_phase      (audio_phase),
+        .buzz_pattern_id  (buzz_pattern_id),
+        .vga_pix_clk      (vga_pix_clk),
+        .vga_pix_rst      (vga_pix_rst),
+        .vga_ddr_rd_en    (vga_ddr_rd_en),
+        .vga_ddr_slot     (vga_ddr_slot),
+        .vga_x            (vga_x),
+        .vga_y            (vga_y),
+        .vga_g_bot        (vga_g_bot),
         .vga_ddr_ripple_dx (vga_ddr_ripple_dx),
-        .vga_ddr_pix_s2  (vga_ddr_pix_s2),
-        .t_min_x10       (cfg_t_min_x10),
-        .t_max_x10       (cfg_t_max_x10),
-        .h_min_x10       (cfg_h_min_x10),
-        .h_max_x10       (cfg_h_max_x10),
-        .l_min           (cfg_l_min),
-        .l_max           (cfg_l_max),
-        .cfg_buzz_en     (cfg_buzz_en),
-        .cfg_global_mute (cfg_global_mute),
-        .home_box_id_out (home_box_id_sys),
+        .vga_ddr_pix_s2   (vga_ddr_pix_s2),
+        .t_min_x10        (cfg_t_min_x10),
+        .t_max_x10        (cfg_t_max_x10),
+        .h_min_x10        (cfg_h_min_x10),
+        .h_max_x10        (cfg_h_max_x10),
+        .l_min            (cfg_l_min),
+        .l_max            (cfg_l_max),
+        .cfg_buzz_en      (cfg_buzz_en),
+        .cfg_global_mute  (cfg_global_mute),
+        .cfg_lang_zh      (cfg_lang_zh),
+        .cfg_test_mode    (cfg_test_mode),
+        .cfg_audio_mode   (cfg_audio_mode),
+        .home_box_id_out  (home_box_id_sys),
         .vga_r           (VGA_R),
         .vga_g           (VGA_G),
         .vga_b           (VGA_B),
@@ -432,11 +559,11 @@ module sys_top #(
         .clk           (CLK100MHZ),
         .rst           (rst),
         .report_tick   (tick_10hz),
-        .temp_x10      (temp_x10),
-        .humi_x10      (humi_x10),
-        .lux           (lux),
+        .temp_x10      (eff_temp_x10),
+        .humi_x10      (eff_humi_x10),
+        .lux           (eff_lux),
         .alarm_level   (alarm_level),
-        .sensor_status (sensor_status),
+        .sensor_status (eff_sensor_status),
         .uart_txd      (UART_TXD)
     );
 

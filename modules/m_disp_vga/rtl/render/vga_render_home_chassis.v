@@ -23,7 +23,8 @@ module vga_render_home_chassis (
     input  wire        tf_active,
     input  wire        tf_loading,
     input  wire        theme_light,
-    input  wire        sensor_fault,
+    input  wire        lang_zh,
+    input  wire [2:0]  fault_detail,     // {lux_fault, humi_fault, temp_fault}
     input  wire        any_alarm,
     input  wire [5:0]  alarm_detail,
     input  wire        led_on,
@@ -68,15 +69,20 @@ module vga_render_home_chassis (
     input  wire [11:0] c_ok, c_hi, c_lo, c_warn, c_err,
     input  wire [11:0] c_ch_temp, c_ch_humi, c_ch_lux,
     input  wire [11:0] c_fan_frame, c_fan_bore, c_fan_blade, c_fan_idle,
-    // 共享 2-bit AA 字库接口
+    // 共享 2-bit AA 字库 + 16x16 中文字库接口
     output wire [7:0]  font_ch_s1,
     output wire [4:0]  font_row_s1,
+    output wire [8:0]  zh_id_s1,
+    output wire [3:0]  zh_row_s1,
     input  wire [15:0] font_sm_s2,
     input  wire [23:0] font_lg_s2,
+    input  wire [15:0] font_zh_s2,
     // Stage 3 输出
     output reg         chassis_opaque_s3,
     output reg  [11:0] chassis_rgb_s3
 );
+
+    `include "../data/vga_zh_ids.vh"
 
     // ------------------------------------------------------------------------
     // 1. 帧首预计算寄存器（零像素级除法与乘法）
@@ -191,19 +197,25 @@ module vga_render_home_chassis (
     // ------------------------------------------------------------------------
     // 3. 通用状态辅助信号
     // ------------------------------------------------------------------------
-    wire t_high = !sensor_fault && alarm_detail[0];
-    wire t_low  = !sensor_fault && alarm_detail[1];
-    wire h_high = !sensor_fault && alarm_detail[2];
-    wire h_low  = !sensor_fault && alarm_detail[3];
-    wire l_high = !sensor_fault && alarm_detail[4];
-    wire l_low  = !sensor_fault && alarm_detail[5];
+    wire t_fault   = fault_detail[0];
+    wire h_fault   = fault_detail[1];
+    wire l_fault   = fault_detail[2];
+    wire all_fault = &fault_detail;
+    wire any_fault = |fault_detail;
 
-    wire [11:0] mood_col = sensor_fault ? c_err  :
-                           t_high       ? c_hi   :
-                           h_low        ? c_warn :
+    wire t_high = !t_fault && alarm_detail[0];
+    wire t_low  = !t_fault && alarm_detail[1];
+    wire h_high = !h_fault && alarm_detail[2];
+    wire h_low  = !h_fault && alarm_detail[3];
+    wire l_high = !l_fault && alarm_detail[4];
+    wire l_low  = !l_fault && alarm_detail[5];
+
+    wire [11:0] mood_col = any_fault ? c_err  :
+                           t_high    ? c_hi   :
+                           h_low     ? c_warn :
                            (h_high || t_low) ? c_lo :
-                           l_low        ? (theme_light ? 12'h73E : 12'hA8F) :
-                           l_high       ? c_ch_lux : c_ok;
+                           l_low     ? (theme_light ? 12'h73E : 12'hA8F) :
+                           l_high    ? c_ch_lux : c_ok;
 
     wire [11:0] led_glow_col = led_on
                                ? (home_box_id ? (theme_light ? 12'hC2D : 12'hFAF)
@@ -268,8 +280,11 @@ module vga_render_home_chassis (
     reg [11:0] bg_w;
     reg        txt_en_w;
     reg        txt_hd_w;
+    reg        txt_zh_w;
     reg [7:0]  ch_w;
+    reg [8:0]  zh_w;
     reg [4:0]  frow_w;
+    reg [3:0]  zh_row_w;
     reg [3:0]  fcol_w;
     reg [11:0] txt_rgb_w;
     reg [7:0]  dm12;
@@ -286,7 +301,7 @@ module vga_render_home_chassis (
     reg [9:0]  by;
     reg [6:0]  bar_w;
     reg [11:0] col_a, p_col, tag_col;
-    reg        p_bad, p_hi, p_lo;
+    reg        p_bad, p_hi, p_lo, p_fault_ch;
     reg [7:0]  ps0, ps1, pcur;
     reg [5:0]  pmhi, pmlo;
     reg signed [8:0] fdx, fdy;
@@ -300,8 +315,11 @@ module vga_render_home_chassis (
         bg_w         = 12'h000;
         txt_en_w     = 1'b0;
         txt_hd_w     = 1'b0;
+        txt_zh_w     = 1'b0;
         ch_w         = 8'h20;
+        zh_w         = ZH_NONE;
         frow_w       = 5'd0;
+        zh_row_w     = 4'd0;
         fcol_w       = 4'd0;
         dm12         = 8'd0;
         txt_rgb_w    = c_val_txt;
@@ -313,7 +331,7 @@ module vga_render_home_chassis (
         dx = 11'd0; dy = 10'd0; cpos = 6'd0;
         act_i = 2'd0; pan_i = 2'd0; ax = 11'd0; bx = 11'd0; by = 10'd0;
         bar_w = 7'd0; col_a = c_dim_txt; p_col = c_ch_temp; tag_col = c_ok;
-        p_bad = 1'b0; p_hi = 1'b0; p_lo = 1'b0;
+        p_bad = 1'b0; p_hi = 1'b0; p_lo = 1'b0; p_fault_ch = 1'b0;
         ps0 = 8'd0; ps1 = 8'd0; pcur = 8'd0; pmhi = 6'd0; pmlo = 6'd0;
         fdx = 9'sd0; fdy = 9'sd0; fax = 8'd0; fay = 8'd0; fmax = 8'd0; fmin = 8'd0; r_oct = 8'd0; hit_blade = 1'b0;
         tank_h = tank_bot_r - 10'd332;
@@ -342,11 +360,35 @@ module vga_render_home_chassis (
                     if (((x >= 11'd24 && x < 11'd27) || (x >= 11'd354 && x < 11'd357)) &&
                         ((y >= 10'd65 && y < 10'd68) || (y >= 10'd90 && y < 10'd93)))
                         bg_w = c_rivet;
-                    // 状态方灯 (34..41, 80..87)
-                    else if ((x >= 11'd34) && (x < 11'd42) && (y >= 10'd81) && (y < 10'd89))
+                    // 状态方灯 (中文 y=82..89, 英文 y=81..88)
+                    else if ((x >= 11'd34) && (x < 11'd42) && (y >= (lang_zh ? 10'd82 : 10'd81)) && (y < (lang_zh ? 10'd90 : 10'd89)))
                         bg_w = mood_col;
-                    // 行 1：BOX-01 // ISLAND MICRO-BIOME TANK (8x12 AA, x=34..305, y=63..74)
-                    else if ((y >= 10'd63) && (y < 10'd75) && (x >= 11'd34) && (x < 11'd306)) begin
+                    // 行 1：中文 "01号·微缩海岛生态箱" / "02号·赛博植物生态箱" (y=61..76)
+                    else if (lang_zh && (y >= 10'd61) && (y < 10'd77) && (x >= 11'd34) && (x < 11'd194)) begin
+                        txt_rgb_w = c_sub_txt;
+                        if ((x < 11'd50) && (y >= 10'd63) && (y < 10'd75)) begin
+                            dx = x - 11'd34; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd63;
+                            txt_en_w = 1'b1;
+                            ch_w = dx[3] ? (home_box_id ? "2" : "1") : "0";
+                        end else if (x >= 11'd50) begin
+                            dx = x - 11'd50; fcol_w = dx[3:0]; zh_row_w = y - 10'd61;
+                            txt_en_w = 1'b1; txt_zh_w = 1'b1;
+                            case (dx[7:4])
+                                4'd0: zh_w = ZH_HAO;
+                                4'd1: zh_w = ZH_DIAN;
+                                4'd2: zh_w = home_box_id ? ZH_SAI   : ZH_WEI;
+                                4'd3: zh_w = home_box_id ? ZH_BO3   : ZH_SUO2;
+                                4'd4: zh_w = home_box_id ? ZH_ZHI2  : ZH_HAI;
+                                4'd5: zh_w = home_box_id ? ZH_WU    : ZH_DAO2;
+                                4'd6: zh_w = ZH_SHENG;
+                                4'd7: zh_w = ZH_TAI;
+                                4'd8: zh_w = ZH_XIANG;
+                                default: zh_w = ZH_NONE;
+                            endcase
+                        end
+                    end
+                    // 行 1：英文 BOX-01 // ISLAND MICRO-BIOME TANK (8x12 AA, x=34..305, y=63..74)
+                    else if (!lang_zh && (y >= 10'd63) && (y < 10'd75) && (x >= 11'd34) && (x < 11'd306)) begin
                         dx = x - 11'd34; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd63;
                         txt_en_w = 1'b1; txt_rgb_w = c_sub_txt;
                         if (!home_box_id) begin
@@ -375,11 +417,82 @@ module vga_render_home_chassis (
                             endcase
                         end
                     end
-                    // 行 2：气候状态 (8x12 AA, x=48..223, y=79..90)
-                    else if ((y >= 10'd79) && (y < 10'd91) && (x >= 11'd48) && (x < 11'd224)) begin
+                    // 行 2：中文气候状态 (16x16, x=48..207, y=78..93, 严格位于 x=300 来源微标左侧)
+                    else if (lang_zh && (y >= 10'd78) && (y < 10'd94) && (x >= 11'd48) && (x < 11'd208)) begin
+                        dx = x - 11'd48; fcol_w = dx[3:0]; zh_row_w = y - 10'd78;
+                        txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = mood_col;
+                        if (all_fault) begin // "传感全离线·请查总线"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_CHUAN; 4'd1: zh_w=ZH_GAN; 4'd2: zh_w=ZH_QUAN; 4'd3: zh_w=ZH_LI;
+                                4'd4: zh_w=ZH_XIAN;  4'd5: zh_w=ZH_DIAN; 4'd6: zh_w=ZH_QING2; 4'd7: zh_w=ZH_CHA;
+                                4'd8: zh_w=ZH_ZONG;  4'd9: zh_w=ZH_XIAN; default: zh_w=ZH_NONE;
+                            endcase
+                        end else if (any_fault) begin // "部分传感离线"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_BU4; 4'd1: zh_w=ZH_FEN; 4'd2: zh_w=ZH_CHUAN; 4'd3: zh_w=ZH_GAN;
+                                4'd4: zh_w=ZH_LI;  4'd5: zh_w=ZH_XIAN; default: zh_w=ZH_NONE;
+                            endcase
+                        end else if (t_high) begin // "高温过热·散热中" / "高温过热告警"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_GAO2; 4'd1: zh_w=ZH_WEN2; 4'd2: zh_w=ZH_GUO; 4'd3: zh_w=ZH_RE;
+                                4'd4: zh_w=fan_on?ZH_DIAN:ZH_GAO; 4'd5: zh_w=fan_on?ZH_SAN:ZH_JING3;
+                                4'd6: zh_w=fan_on?ZH_RE:ZH_NONE;  4'd7: zh_w=fan_on?ZH_ZHONG:ZH_NONE;
+                                default: zh_w=ZH_NONE;
+                            endcase
+                        end else if (h_low) begin // "空气干燥·加湿中" / "湿度偏低·干燥"
+                            if (humid_on) begin
+                                case (dx[7:4])
+                                    4'd0: zh_w=ZH_KONG2; 4'd1: zh_w=ZH_QI3; 4'd2: zh_w=ZH_GAN2; 4'd3: zh_w=ZH_ZAO;
+                                    4'd4: zh_w=ZH_DIAN;  4'd5: zh_w=ZH_JIA; 4'd6: zh_w=ZH_SHI3; 4'd7: zh_w=ZH_ZHONG;
+                                    default: zh_w=ZH_NONE;
+                                endcase
+                            end else begin
+                                case (dx[7:4])
+                                    4'd0: zh_w=ZH_SHI3; 4'd1: zh_w=ZH_DU; 4'd2: zh_w=ZH_PIAN; 4'd3: zh_w=ZH_DI;
+                                    4'd4: zh_w=ZH_DIAN; 4'd5: zh_w=ZH_GAN2; 4'd6: zh_w=ZH_ZAO; default: zh_w=ZH_NONE;
+                                endcase
+                            end
+                        end else if (h_high) begin // "湿度过高·排风"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_SHI3; 4'd1: zh_w=ZH_DU; 4'd2: zh_w=ZH_GUO; 4'd3: zh_w=ZH_GAO2;
+                                4'd4: zh_w=ZH_DIAN; 4'd5: zh_w=ZH_PAI2; 4'd6: zh_w=ZH_FENG; default: zh_w=ZH_NONE;
+                            endcase
+                        end else if (t_low) begin // "低温霜冻告警"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_DI; 4'd1: zh_w=ZH_WEN2; 4'd2: zh_w=ZH_SHUANG2; 4'd3: zh_w=ZH_DONG2;
+                                4'd4: zh_w=ZH_GAO; 4'd5: zh_w=ZH_JING3; default: zh_w=ZH_NONE;
+                            endcase
+                        end else if (l_low) begin // "环境过暗·补光中" / "夜间暗光模式"
+                            if (led_on) begin
+                                case (dx[7:4])
+                                    4'd0: zh_w=ZH_HUAN; 4'd1: zh_w=ZH_JING2; 4'd2: zh_w=ZH_GUO; 4'd3: zh_w=ZH_AN2;
+                                    4'd4: zh_w=ZH_DIAN; 4'd5: zh_w=ZH_BU; 4'd6: zh_w=ZH_GUANG; 4'd7: zh_w=ZH_ZHONG;
+                                    default: zh_w=ZH_NONE;
+                                endcase
+                            end else begin
+                                case (dx[7:4])
+                                    4'd0: zh_w=ZH_YE2; 4'd1: zh_w=ZH_JIAN6; 4'd2: zh_w=ZH_AN2; 4'd3: zh_w=ZH_GUANG;
+                                    4'd4: zh_w=ZH_MO;  4'd5: zh_w=ZH_SHI2; default: zh_w=ZH_NONE;
+                                endcase
+                            end
+                        end else if (l_high) begin // "光照过强告警"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_GUANG; 4'd1: zh_w=ZH_ZHAO; 4'd2: zh_w=ZH_GUO; 4'd3: zh_w=ZH_QIANG;
+                                4'd4: zh_w=ZH_GAO;   4'd5: zh_w=ZH_JING3; default: zh_w=ZH_NONE;
+                            endcase
+                        end else begin // "生态稳定·状态优良"
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_SHENG; 4'd1: zh_w=ZH_TAI; 4'd2: zh_w=ZH_WEN3; 4'd3: zh_w=ZH_DING;
+                                4'd4: zh_w=ZH_DIAN;  4'd5: zh_w=ZH_ZHUANG; 4'd6: zh_w=ZH_TAI; 4'd7: zh_w=ZH_YOU;
+                                4'd8: zh_w=ZH_LIANG2; default: zh_w=ZH_NONE;
+                            endcase
+                        end
+                    end
+                    // 行 2：英文气候状态 (8x12 AA, x=48..223, y=79..90)
+                    else if (!lang_zh && (y >= 10'd79) && (y < 10'd91) && (x >= 11'd48) && (x < 11'd224)) begin
                         dx = x - 11'd48; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd79;
                         txt_en_w = 1'b1; txt_rgb_w = mood_col;
-                        if (sensor_fault) begin
+                        if (any_fault) begin
                             case (cpos) // "LINK LOST - CHECK BUS"
                                 6'd0: ch_w="L"; 6'd1: ch_w="I"; 6'd2: ch_w="N"; 6'd3: ch_w="K";
                                 6'd4: ch_w=" "; 6'd5: ch_w="L"; 6'd6: ch_w="O"; 6'd7: ch_w="S";
@@ -493,8 +606,37 @@ module vga_render_home_chassis (
                     bg_w = led_on ? c_ch_lux : c_recess_bdr;
                 else begin
                     bg_w = c_led_bay;
-                    // 标题 (8x12 AA, y=65..76, 居中于 x=640: 28 chars = 224px -> x=528..751)
-                    if ((y >= 10'd65) && (y < 10'd77) && (x >= 11'd528) && (x < 11'd752)) begin
+                    // 标题: 中文 (y=64..79) / 英文 (y=65..76)
+                    if (lang_zh && (y >= 10'd64) && (y < 10'd80) && (x >= 11'd564) && (x < 11'd716)) begin
+                        txt_rgb_w = led_on ? c_ch_lux : c_dim_txt;
+                        if (led_on) begin
+                            if (x < 11'd676) begin // "顶部补光灯阵·" (7 字 = 112px, x=564..675)
+                                dx = x - 11'd564; fcol_w = dx[3:0]; zh_row_w = y - 10'd64;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1;
+                                case (dx[6:4])
+                                    3'd0: zh_w=ZH_DING2; 3'd1: zh_w=ZH_BU4;   3'd2: zh_w=ZH_BU;   3'd3: zh_w=ZH_GUANG;
+                                    3'd4: zh_w=ZH_DENG;  3'd5: zh_w=ZH_ZHEN;  3'd6: zh_w=ZH_DIAN; default: zh_w=ZH_NONE;
+                                endcase
+                            end else if ((x >= 11'd680) && (x < 11'd712) && (y >= 10'd66) && (y < 10'd78)) begin // "XXX%"
+                                dx = x - 11'd680; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd66;
+                                txt_en_w = 1'b1;
+                                case (dx[4:3])
+                                    2'd0: ch_w=(led_d2==4'd0)?" ":(8'h30+{4'd0,led_d2});
+                                    2'd1: ch_w=(led_d2==4'd0 && led_d1==4'd0)?" ":(8'h30+{4'd0,led_d1});
+                                    2'd2: ch_w=8'h30+{4'd0,led_d0};
+                                    default: ch_w="%";
+                                endcase
+                            end
+                        end else if ((x >= 11'd568) && (x < 11'd712)) begin // "顶部补光灯阵·待机" (9 字 = 144px, x=568..711)
+                            dx = x - 11'd568; fcol_w = dx[3:0]; zh_row_w = y - 10'd64;
+                            txt_en_w = 1'b1; txt_zh_w = 1'b1;
+                            case (dx[7:4])
+                                4'd0: zh_w=ZH_DING2; 4'd1: zh_w=ZH_BU4;   4'd2: zh_w=ZH_BU;   4'd3: zh_w=ZH_GUANG;
+                                4'd4: zh_w=ZH_DENG;  4'd5: zh_w=ZH_ZHEN;  4'd6: zh_w=ZH_DIAN; 4'd7: zh_w=ZH_DENG3;
+                                4'd8: zh_w=ZH_JI4;   default: zh_w=ZH_NONE;
+                            endcase
+                        end
+                    end else if (!lang_zh && (y >= 10'd65) && (y < 10'd77) && (x >= 11'd528) && (x < 11'd752)) begin
                         dx = x - 11'd528; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd65;
                         txt_en_w = 1'b1; txt_rgb_w = led_on ? c_ch_lux : c_dim_txt;
                         if (led_on) begin
@@ -556,7 +698,48 @@ module vga_render_home_chassis (
                             bg_w = col_a;
                         else if ((dx >= 11'd11) && (dx < 11'd97) && (y >= 10'd82) && (y < 10'd88)) begin
                             bg_w = ((dx - 11'd11) < {4'd0, bar_w}) ? col_a : c_track_bg;
-                        end else if ((y >= 10'd65) && (y < 10'd77) && (dx >= 11'd11) && (dx < 11'd99)) begin
+                        end else if (lang_zh && (y >= 10'd64) && (y < 10'd80) && (dx >= 11'd11) && (dx < 11'd96)) begin
+                            if (dx < 11'd43) begin // 3 槽标签: 补光 / 风扇 / 加湿 (dx=11..42, 32px)
+                                fcol_w = (dx - 11'd11) & 4'd15; zh_row_w = y - 10'd64;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = c_sub_txt;
+                                if (act_i == 2'd0)      zh_w = ((dx - 11'd11) >= 11'd16) ? ZH_GUANG : ZH_BU;
+                                else if (act_i == 2'd1) zh_w = ((dx - 11'd11) >= 11'd16) ? ZH_SHAN  : ZH_FENG;
+                                else                    zh_w = ((dx - 11'd11) >= 11'd16) ? ZH_SHI3  : ZH_JIA;
+                            end else if (dx >= 11'd48) begin
+                                txt_rgb_w = col_a;
+                                if ((act_i == 2'd0 && !led_on) || (act_i == 2'd1 && !fan_on) || (act_i == 2'd2 && !humid_on)) begin
+                                    if ((dx >= 11'd64) && (dx < 11'd80)) begin // "关"
+                                        fcol_w = (dx - 11'd64) & 4'd15; zh_row_w = y - 10'd64;
+                                        txt_en_w = 1'b1; txt_zh_w = 1'b1; zh_w = ZH_GUAN;
+                                    end
+                                end else if ((dx < 11'd80) && (y >= 10'd66) && (y < 10'd78)) begin
+                                    cpos = (dx - 11'd48) >> 3;
+                                    fcol_w = {1'b0, (dx - 11'd48) & 3'd7};
+                                    frow_w = y - 10'd66;
+                                    txt_en_w = 1'b1;
+                                    if (act_i == 2'd0) begin
+                                        case (cpos[1:0])
+                                            2'd0: ch_w=(led_d2==4'd0)?" ":(8'h30+{4'd0,led_d2});
+                                            2'd1: ch_w=(led_d2==4'd0 && led_d1==4'd0)?" ":(8'h30+{4'd0,led_d1});
+                                            2'd2: ch_w=8'h30+{4'd0,led_d0};
+                                            default: ch_w="%";
+                                        endcase
+                                    end else if (act_i == 2'd1) begin
+                                        case (cpos[1:0])
+                                            2'd0: ch_w=8'h30+{4'd0,fan_d3}; 2'd1: ch_w=".";
+                                            2'd2: ch_w=8'h30+{4'd0,fan_d2}; default: ch_w="K";
+                                        endcase
+                                    end else begin
+                                        case (cpos[1:0])
+                                            2'd0: ch_w=(hum_d2==4'd0)?" ":(8'h30+{4'd0,hum_d2});
+                                            2'd1: ch_w=(hum_d2==4'd0 && hum_d1==4'd0)?" ":(8'h30+{4'd0,hum_d1});
+                                            2'd2: ch_w=8'h30+{4'd0,hum_d0};
+                                            default: ch_w="%";
+                                        endcase
+                                    end
+                                end
+                            end
+                        end else if (!lang_zh && (y >= 10'd65) && (y < 10'd77) && (dx >= 11'd11) && (dx < 11'd99)) begin
                             cpos = (dx - 11'd11) >> 3;
                             fcol_w = {1'b0, (dx[2:0] - 3'd3)}; // align to dx-11
                             frow_w = y - 10'd65;
@@ -610,8 +793,12 @@ module vga_render_home_chassis (
             opaque_w = 1'b1;
             bg_w = (x < 11'd20) ? c_side_0 : (x < 11'd60) ? c_side_1 : c_side_2;
 
-            // "TEMP" 标签 (8x12 AA, x=22..53, y=110..121)
-            if ((y >= 10'd110) && (y < 10'd122) && (x >= 11'd22) && (x < 11'd54)) begin
+            // "温度" / "TEMP" 标签 (x=22..53)
+            if (lang_zh && (y >= 10'd108) && (y < 10'd124) && (x >= 11'd22) && (x < 11'd54)) begin
+                dx = x - 11'd22; fcol_w = dx[3:0]; zh_row_w = y - 10'd108;
+                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = c_ch_temp;
+                zh_w = dx[4] ? ZH_DU : ZH_WEN2;
+            end else if (!lang_zh && (y >= 10'd110) && (y < 10'd122) && (x >= 11'd22) && (x < 11'd54)) begin
                 dx = x - 11'd22; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd110;
                 txt_en_w = 1'b1; txt_rgb_w = c_ch_temp;
                 case (cpos) 6'd0: ch_w="T"; 6'd1: ch_w="E"; 6'd2: ch_w="M"; 6'd3: ch_w="P"; default: ch_w=" "; endcase
@@ -627,7 +814,7 @@ module vga_render_home_chassis (
                         bg_w = c_tube_bdr;
                     else begin
                         bg_w = c_tube_bg;
-                        if (!sensor_fault && (x >= 11'd32) && (x < 11'd44) &&
+                        if (!t_fault && (x >= 11'd32) && (x < 11'd44) &&
                             (y >= (10'd298 - {2'd0, t_bar_h_r})) && (y < 10'd298))
                             bg_w = t_high ? c_err : (t_low ? c_lo : c_ch_temp);
                     end
@@ -670,7 +857,12 @@ module vga_render_home_chassis (
                                 bg_w = fan_on ? c_fan_blade : c_fan_idle;
                         end
                     end
-                end else if ((y >= 10'd478) && (y < 10'd490) && (x >= 11'd22) && (x < 11'd54)) begin
+                end else if (lang_zh && (y >= 10'd476) && (y < 10'd492) && (x >= 11'd22) && (x < 11'd54)) begin
+                    dx = x - 11'd22; fcol_w = dx[3:0]; zh_row_w = y - 10'd476;
+                    txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = fan_on ? c_lo : c_dim_txt;
+                    if (fan_on) zh_w = dx[4] ? ZH_RE   : ZH_SAN;
+                    else        zh_w = dx[4] ? ZH_SHAN : ZH_FENG;
+                end else if (!lang_zh && (y >= 10'd478) && (y < 10'd490) && (x >= 11'd22) && (x < 11'd54)) begin
                     dx = x - 11'd22; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd478;
                     txt_en_w = 1'b1; txt_rgb_w = fan_on ? c_lo : c_dim_txt;
                     if (fan_on) case (cpos) 6'd0: ch_w="C"; 6'd1: ch_w="O"; 6'd2: ch_w="O"; 6'd3: ch_w="L"; default: ch_w=" "; endcase
@@ -686,8 +878,12 @@ module vga_render_home_chassis (
             opaque_w = 1'b1;
             bg_w = (x < 11'd1220) ? c_side_2 : (x < 11'd1260) ? c_side_1 : c_side_0;
 
-            // "HUMI" 标签 (8x12 AA, x=1226..1257, y=110..121)
-            if ((y >= 10'd110) && (y < 10'd122) && (x >= 11'd1226) && (x < 11'd1258)) begin
+            // "湿度" / "HUMI" 标签 (x=1226..1257)
+            if (lang_zh && (y >= 10'd108) && (y < 10'd124) && (x >= 11'd1226) && (x < 11'd1258)) begin
+                dx = x - 11'd1226; fcol_w = dx[3:0]; zh_row_w = y - 10'd108;
+                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = c_ch_humi;
+                zh_w = dx[4] ? ZH_DU : ZH_SHI3;
+            end else if (!lang_zh && (y >= 10'd110) && (y < 10'd122) && (x >= 11'd1226) && (x < 11'd1258)) begin
                 dx = x - 11'd1226; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd110;
                 txt_en_w = 1'b1; txt_rgb_w = c_ch_humi;
                 case (cpos) 6'd0: ch_w="H"; 6'd1: ch_w="U"; 6'd2: ch_w="M"; 6'd3: ch_w="I"; default: ch_w=" "; endcase
@@ -703,14 +899,18 @@ module vga_render_home_chassis (
                         bg_w = c_tube_bdr;
                     else begin
                         bg_w = c_tube_bg;
-                        if (!sensor_fault && (x >= 11'd1236) && (x < 11'd1248) &&
+                        if (!h_fault && (x >= 11'd1236) && (x < 11'd1248) &&
                             (y >= (10'd298 - {2'd0, h_bar_h_r})) && (y < 10'd298))
                             bg_w = h_high ? c_err : (h_low ? c_warn : c_ch_humi);
                     end
                 end
             end
-            // "TANK" 标签 (8x12 AA, x=1226..1257, y=314..325)
-            else if ((y >= 10'd314) && (y < 10'd326) && (x >= 11'd1226) && (x < 11'd1258)) begin
+            // "水箱" / "TANK" 标签 (x=1226..1257)
+            else if (lang_zh && (y >= 10'd312) && (y < 10'd328) && (x >= 11'd1226) && (x < 11'd1258)) begin
+                dx = x - 11'd1226; fcol_w = dx[3:0]; zh_row_w = y - 10'd312;
+                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = humid_on ? c_ok : c_dim_txt;
+                zh_w = dx[4] ? ZH_XIANG : ZH_SHUI;
+            end else if (!lang_zh && (y >= 10'd314) && (y < 10'd326) && (x >= 11'd1226) && (x < 11'd1258)) begin
                 dx = x - 11'd1226; cpos = dx[8:3]; fcol_w = {1'b0, dx[2:0]}; frow_w = y - 10'd314;
                 txt_en_w = 1'b1; txt_rgb_w = humid_on ? c_ok : c_dim_txt;
                 case (cpos) 6'd0: ch_w="T"; 6'd1: ch_w="A"; 6'd2: ch_w="N"; 6'd3: ch_w="K"; default: ch_w=" "; endcase
@@ -781,17 +981,17 @@ module vga_render_home_chassis (
             if ((x >= 11'd56) && (x < 11'd1218) &&
                 ((x < 11'd430) || ((x >= 11'd450) && (x < 11'd824)) || (x >= 11'd844))) begin
                 if (x < 11'd430) begin
-                    pan_i = 2'd0; bx = 11'd56;  p_col = c_ch_temp; p_hi = t_high; p_lo = t_low;
+                    pan_i = 2'd0; bx = 11'd56;  p_col = c_ch_temp; p_hi = t_high; p_lo = t_low; p_fault_ch = t_fault;
                     ps0 = s0_t_r; ps1 = s1_t_r; pcur = cur_t_r; pmhi = mhi_t_r; pmlo = mlo_t_r;
                 end else if (x < 11'd824) begin
-                    pan_i = 2'd1; bx = 11'd450; p_col = c_ch_humi; p_hi = h_high; p_lo = h_low;
+                    pan_i = 2'd1; bx = 11'd450; p_col = c_ch_humi; p_hi = h_high; p_lo = h_low; p_fault_ch = h_fault;
                     ps0 = s0_h_r; ps1 = s1_h_r; pcur = cur_h_r; pmhi = mhi_h_r; pmlo = mlo_h_r;
                 end else begin
-                    pan_i = 2'd2; bx = 11'd844; p_col = c_ch_lux;  p_hi = l_high; p_lo = l_low;
+                    pan_i = 2'd2; bx = 11'd844; p_col = c_ch_lux;  p_hi = l_high; p_lo = l_low; p_fault_ch = l_fault;
                     ps0 = s0_l_r; ps1 = s1_l_r; pcur = cur_l_r; pmhi = mhi_l_r; pmlo = mlo_l_r;
                 end
-                p_bad   = sensor_fault || p_hi || p_lo;
-                tag_col = sensor_fault ? c_err : (p_hi ? c_hi : (p_lo ? c_lo : c_ok));
+                p_bad   = p_fault_ch || p_hi || p_lo;
+                tag_col = p_fault_ch ? c_err : (p_hi ? c_hi : (p_lo ? c_lo : c_ok));
                 dx      = x - bx;
 
                 if (home_hud_compact) begin
@@ -809,8 +1009,14 @@ module vga_render_home_chassis (
                                 fcol_w = dx - 11'd12; frow_w = dy - 10'd6;
                                 txt_hd_w = 1'b1; txt_en_w = 1'b1; txt_rgb_w = p_col;
                             end
-                            // 通道名 (8x12 AA, dx=30..61, dy=10..21)
-                            else if ((dx >= 11'd30) && (dx < 11'd62) && (dy >= 10'd10) && (dy < 10'd22)) begin
+                            // 通道名 (中文 16x16 或 英文 8x12 AA, dx=30..61)
+                            else if (lang_zh && (dx >= 11'd30) && (dx < 11'd62) && (dy >= 10'd8) && (dy < 10'd24)) begin
+                                fcol_w = (dx - 11'd30) & 4'd15; zh_row_w = dy - 10'd8;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = p_col;
+                                if (pan_i == 2'd0)      zh_w = ((dx - 11'd30) >= 11'd16) ? ZH_DU   : ZH_WEN2;
+                                else if (pan_i == 2'd1) zh_w = ((dx - 11'd30) >= 11'd16) ? ZH_DU   : ZH_SHI3;
+                                else                    zh_w = ((dx - 11'd30) >= 11'd16) ? ZH_ZHAO : ZH_GUANG;
+                            end else if (!lang_zh && (dx >= 11'd30) && (dx < 11'd62) && (dy >= 10'd10) && (dy < 10'd22)) begin
                                 cpos = (dx - 11'd30) >> 3; fcol_w = {1'b0, (dx - 11'd30) & 3'd7}; frow_w = dy - 10'd10;
                                 txt_en_w = 1'b1; txt_rgb_w = p_col;
                                 case ({pan_i, cpos[1:0]})
@@ -826,7 +1032,7 @@ module vga_render_home_chassis (
                                 fcol_w = dm12[3:0];
                                 frow_w = dy - 10'd6;
                                 txt_hd_w = 1'b1; txt_en_w = 1'b1; txt_rgb_w = p_bad ? c_hi : c_val_txt;
-                                if (sensor_fault) begin
+                                if (p_fault_ch) begin
                                     case (cpos) 6'd0,6'd1,6'd2,6'd4: ch_w="-"; 6'd3: ch_w="."; default: ch_w=" "; endcase
                                 end else if (pan_i == 2'd0) begin
                                     case (cpos)
@@ -880,11 +1086,18 @@ module vga_render_home_chassis (
                                     endcase
                                 end
                             end
-                            // 状态短签 OK / HI / LO / ERR (8x12 AA, dx=336..359, dy=10..21)
-                            else if ((dx >= 11'd336) && (dx < 11'd360) && (dy >= 10'd10) && (dy < 10'd22)) begin
+                            // 状态短签: 中文 "离线"/"偏高"/"偏低"/"正常" (dx=330..361, dy=8..23); 英文 OK/HI/LO/ERR
+                            else if (lang_zh && (dx >= 11'd330) && (dx < 11'd362) && (dy >= 10'd8) && (dy < 10'd24)) begin
+                                fcol_w = (dx - 11'd330) & 4'd15; zh_row_w = dy - 10'd8;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = tag_col;
+                                if (p_fault_ch) zh_w = ((dx - 11'd330) >= 11'd16) ? ZH_XIAN  : ZH_LI;
+                                else if (p_hi)  zh_w = ((dx - 11'd330) >= 11'd16) ? ZH_GAO2  : ZH_PIAN;
+                                else if (p_lo)  zh_w = ((dx - 11'd330) >= 11'd16) ? ZH_DI    : ZH_PIAN;
+                                else            zh_w = ((dx - 11'd330) >= 11'd16) ? ZH_CHANG : ZH_ZHENG;
+                            end else if (!lang_zh && (dx >= 11'd336) && (dx < 11'd360) && (dy >= 10'd10) && (dy < 10'd22)) begin
                                 cpos = (dx - 11'd336) >> 3; fcol_w = {1'b0, dx[2:0]}; frow_w = dy - 10'd10;
                                 txt_en_w = 1'b1; txt_rgb_w = tag_col;
-                                if (sensor_fault)      case (cpos) 6'd0: ch_w="E"; 6'd1: ch_w="R"; 6'd2: ch_w="R"; default: ch_w=" "; endcase
+                                if (p_fault_ch)        case (cpos) 6'd0: ch_w="E"; 6'd1: ch_w="R"; 6'd2: ch_w="R"; default: ch_w=" "; endcase
                                 else if (p_hi)         case (cpos) 6'd0: ch_w="H"; 6'd1: ch_w="I"; default: ch_w=" "; endcase
                                 else if (p_lo)         case (cpos) 6'd0: ch_w="L"; 6'd1: ch_w="O"; default: ch_w=" "; endcase
                                 else                   case (cpos) 6'd0: ch_w="O"; 6'd1: ch_w="K"; default: ch_w=" "; endcase
@@ -909,8 +1122,14 @@ module vga_render_home_chassis (
                                 fcol_w = dx - 11'd14; frow_w = dy - 10'd6;
                                 txt_hd_w = 1'b1; txt_en_w = 1'b1; txt_rgb_w = p_col;
                             end
-                            // 通道名 (8x12 AA, dx=32..63, dy=10..21)
-                            else if ((dx >= 11'd32) && (dx < 11'd64) && (dy >= 10'd10) && (dy < 10'd22)) begin
+                            // 通道名: 中文 "温度"/"湿度"/"光照" (dx=32..63, dy=8..23) / 英文 TEMP/HUMI/LUX
+                            else if (lang_zh && (dx >= 11'd32) && (dx < 11'd64) && (dy >= 10'd8) && (dy < 10'd24)) begin
+                                fcol_w = (dx - 11'd32) & 4'd15; zh_row_w = dy - 10'd8;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = p_col;
+                                if (pan_i == 2'd0)      zh_w = ((dx - 11'd32) >= 11'd16) ? ZH_DU   : ZH_WEN2;
+                                else if (pan_i == 2'd1) zh_w = ((dx - 11'd32) >= 11'd16) ? ZH_DU   : ZH_SHI3;
+                                else                    zh_w = ((dx - 11'd32) >= 11'd16) ? ZH_ZHAO : ZH_GUANG;
+                            end else if (!lang_zh && (dx >= 11'd32) && (dx < 11'd64) && (dy >= 10'd10) && (dy < 10'd22)) begin
                                 cpos = (dx - 11'd32) >> 3; fcol_w = {1'b0, (dx - 11'd32) & 3'd7}; frow_w = dy - 10'd10;
                                 txt_en_w = 1'b1; txt_rgb_w = p_col;
                                 case ({pan_i, cpos[1:0]})
@@ -919,11 +1138,18 @@ module vga_render_home_chassis (
                                     4'b10_00: ch_w="L"; 4'b10_01: ch_w="U"; 4'b10_10: ch_w="X"; default: ch_w=" ";
                                 endcase
                             end
-                            // 状态签 SAFE/HIGH!/LOW!/FAULT (8x12 AA, dx=184..223, dy=10..21)
-                            else if ((dx >= 11'd184) && (dx < 11'd224) && (dy >= 10'd10) && (dy < 10'd22)) begin
+                            // 状态签: 中文 "离线"/"偏高"/"偏低"/"正常" (dx=184..215, dy=8..23); 英文 SAFE/HIGH!/LOW!/FAULT
+                            else if (lang_zh && (dx >= 11'd184) && (dx < 11'd216) && (dy >= 10'd8) && (dy < 10'd24)) begin
+                                fcol_w = (dx - 11'd184) & 4'd15; zh_row_w = dy - 10'd8;
+                                txt_en_w = 1'b1; txt_zh_w = 1'b1; txt_rgb_w = tag_col;
+                                if (p_fault_ch) zh_w = ((dx - 11'd184) >= 11'd16) ? ZH_XIAN  : ZH_LI;
+                                else if (p_hi)  zh_w = ((dx - 11'd184) >= 11'd16) ? ZH_GAO2  : ZH_PIAN;
+                                else if (p_lo)  zh_w = ((dx - 11'd184) >= 11'd16) ? ZH_DI    : ZH_PIAN;
+                                else            zh_w = ((dx - 11'd184) >= 11'd16) ? ZH_CHANG : ZH_ZHENG;
+                            end else if (!lang_zh && (dx >= 11'd184) && (dx < 11'd224) && (dy >= 10'd10) && (dy < 10'd22)) begin
                                 cpos = (dx - 11'd184) >> 3; fcol_w = {1'b0, dx[2:0]}; frow_w = dy - 10'd10;
                                 txt_en_w = 1'b1; txt_rgb_w = tag_col;
-                                if (sensor_fault) case (cpos) 6'd0: ch_w="F"; 6'd1: ch_w="A"; 6'd2: ch_w="U"; 6'd3: ch_w="L"; 6'd4: ch_w="T"; default: ch_w=" "; endcase
+                                if (p_fault_ch)   case (cpos) 6'd0: ch_w="F"; 6'd1: ch_w="A"; 6'd2: ch_w="U"; 6'd3: ch_w="L"; 6'd4: ch_w="T"; default: ch_w=" "; endcase
                                 else if (p_hi)    case (cpos) 6'd0: ch_w="H"; 6'd1: ch_w="I"; 6'd2: ch_w="G"; 6'd3: ch_w="H"; 6'd4: ch_w="!"; default: ch_w=" "; endcase
                                 else if (p_lo)    case (cpos) 6'd0: ch_w="L"; 6'd1: ch_w="O"; 6'd2: ch_w="W"; 6'd3: ch_w="!"; default: ch_w=" "; endcase
                                 else              case (cpos) 6'd0: ch_w="S"; 6'd1: ch_w="A"; 6'd2: ch_w="F"; 6'd3: ch_w="E"; default: ch_w=" "; endcase
@@ -935,7 +1161,7 @@ module vga_render_home_chassis (
                                 fcol_w = dm12[3:0];
                                 frow_w = dy - 10'd31;
                                 txt_hd_w = 1'b1; txt_en_w = 1'b1; txt_rgb_w = p_bad ? c_hi : c_val_txt;
-                                if (sensor_fault) begin
+                                if (p_fault_ch) begin
                                     case (cpos) 6'd0,6'd1,6'd2,6'd4: ch_w="-"; 6'd3: ch_w="."; default: ch_w=" "; endcase
                                 end else if (pan_i == 2'd0) begin
                                     case (cpos)
@@ -962,7 +1188,7 @@ module vga_render_home_chassis (
                             end
                             // 216px 安全区间标尺 (dx=14..229, dy=60..71)
                             else if ((dx >= 11'd14) && (dx < 11'd230) && (dy >= 10'd60) && (dy < 10'd72)) begin
-                                if (!sensor_fault && (dx - 11'd14 + 11'd2 >= {3'd0, pcur}) && (dx - 11'd14 <= {3'd0, pcur} + 11'd2))
+                                if (!p_fault_ch && (dx - 11'd14 + 11'd2 >= {3'd0, pcur}) && (dx - 11'd14 <= {3'd0, pcur} + 11'd2))
                                     bg_w = p_bad ? c_err : c_val_txt;
                                 else if ((dy >= 10'd61) && (dy < 10'd71) && ((dx - 11'd14 == {3'd0, ps0}) || (dx - 11'd14 == {3'd0, ps0} + 11'd1)))
                                     bg_w = c_lo;
@@ -987,7 +1213,7 @@ module vga_render_home_chassis (
                                         bg_w = c_err;
                                     else if ((dy - 10'd10 == {4'd0, pmlo}) && dx[2])
                                         bg_w = c_lo;
-                                    if (!sensor_fault && (dx >= 11'd244) && (dx < 11'd362)) begin
+                                    if (!p_fault_ch && (dx >= 11'd244) && (dx < 11'd362)) begin
                                         in_mscope_w  = 1'b1;
                                         mscope_ch_w  = pan_i;
                                         mscope_dy_w  = dy - 10'd10;
@@ -1009,8 +1235,11 @@ module vga_render_home_chassis (
     reg [11:0] bg_s1, bg_s2;
     reg        txt_en_s1, txt_en_s2;
     reg        txt_hd_s1, txt_hd_s2;
+    reg        txt_zh_s1, txt_zh_s2;
     reg [7:0]  ch_s1;
+    reg [8:0]  zh_s1;
     reg [4:0]  frow_s1;
+    reg [3:0]  zh_row_s1_r;
     reg [3:0]  fcol_s1, fcol_s2;
     reg [11:0] txt_rgb_s1, txt_rgb_s2;
     reg        in_mscope_s1;
@@ -1020,10 +1249,13 @@ module vga_render_home_chassis (
 
     assign font_ch_s1  = ch_s1;
     assign font_row_s1 = frow_s1;
+    assign zh_id_s1    = zh_s1;
+    assign zh_row_s1   = zh_row_s1_r;
 
     wire [1:0] aa_sm_s2 = font_sm_s2[{3'd7 - fcol_s2[2:0], 1'b0} +: 2];
     wire [1:0] aa_lg_s2 = font_lg_s2[{4'd11 - fcol_s2, 1'b0} +: 2];
-    wire [1:0] aa_s2    = txt_en_s2 ? (txt_hd_s2 ? aa_lg_s2 : aa_sm_s2) : 2'd0;
+    wire [1:0] aa_zh_s2 = font_zh_s2[4'd15 - fcol_s2] ? 2'd3 : 2'd0;
+    wire [1:0] aa_s2    = txt_en_s2 ? (txt_zh_s2 ? aa_zh_s2 : (txt_hd_s2 ? aa_lg_s2 : aa_sm_s2)) : 2'd0;
 
     // Stage 1 历史波形点命中计算（t_cur_q/h_cur_q/l_cur_q 在 Stage 1 已同步到达）
     wire [7:0] mscope_q_s1 = (mscope_ch_s1 == 2'd0) ? t_cur_q :
@@ -1038,8 +1270,10 @@ module vga_render_home_chassis (
             bg_s1         <= 12'h0; bg_s2         <= 12'h0;
             txt_en_s1     <= 1'b0;  txt_en_s2     <= 1'b0;
             txt_hd_s1     <= 1'b0;  txt_hd_s2     <= 1'b0;
-            ch_s1         <= 8'h20;
-            frow_s1       <= 5'd0;  fcol_s1       <= 4'd0; fcol_s2 <= 4'd0;
+            txt_zh_s1     <= 1'b0;  txt_zh_s2     <= 1'b0;
+            ch_s1         <= 8'h20; zh_s1         <= 9'd0;
+            frow_s1       <= 5'd0;  zh_row_s1_r   <= 4'd0;
+            fcol_s1       <= 4'd0;  fcol_s2       <= 4'd0;
             txt_rgb_s1    <= 12'h0; txt_rgb_s2    <= 12'h0;
             in_mscope_s1  <= 1'b0;  mscope_ch_s1  <= 2'd0;
             mscope_dy_s1  <= 6'd0;  mscope_col_s1 <= 12'h0;
@@ -1051,8 +1285,11 @@ module vga_render_home_chassis (
             bg_s1         <= bg_w;
             txt_en_s1     <= txt_en_w;
             txt_hd_s1     <= txt_hd_w;
+            txt_zh_s1     <= txt_zh_w;
             ch_s1         <= ch_w;
+            zh_s1         <= zh_w;
             frow_s1       <= frow_w;
+            zh_row_s1_r   <= zh_row_w;
             fcol_s1       <= fcol_w;
             txt_rgb_s1    <= txt_rgb_w;
             in_mscope_s1  <= in_mscope_w;
@@ -1065,6 +1302,7 @@ module vga_render_home_chassis (
             bg_s2         <= mscope_hit_s1 ? mscope_col_s1 : bg_s1;
             txt_en_s2     <= txt_en_s1;
             txt_hd_s2     <= txt_hd_s1;
+            txt_zh_s2     <= txt_zh_s1;
             fcol_s2       <= fcol_s1;
             txt_rgb_s2    <= txt_rgb_s1;
 

@@ -116,13 +116,15 @@ add_files -fileset constrs_1 -norecurse $xdc_files
 # ---------------------------------------------------------------------------
 # 顶层设置
 # ---------------------------------------------------------------------------
-set_property source_mgmt_mode None [current_project]
-update_compile_order -fileset sources_1
+# DisplayOnly = GUI "Automatic Update, Manual Compile Order"
+# 自动维护模块父子折叠层级树，同时人工/脚本锁定顶层 sys_top 不被误改
+set_property source_mgmt_mode DisplayOnly [current_project]
 set_property top sys_top [current_fileset]
+update_compile_order -fileset sources_1
 
 if {[llength $tb_files] > 0} {
-    update_compile_order -fileset sim_1
     set_property top sys_tb [get_filesets sim_1]
+    update_compile_order -fileset sim_1
 }
 
 puts "INFO: project created: $proj_dir/sys_proj.xpr"

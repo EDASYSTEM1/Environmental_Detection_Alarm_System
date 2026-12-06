@@ -23,14 +23,14 @@ module vga_ui_fsm #(
     input  wire        [15:0] sw,
 
     // 页面与页内状态
-    output reg         [1:0]  page_id,           // 0=HOME, 1=DATA, 2=CONFIG
+    output reg         [1:0]  page_id,           // 0=HOME, 1=DATA, 2=CONFIG, 3=TEST
     output reg                home_box_id,       // 0=BOX-01(Island), 1=BOX-02(Bio-Dome)
     output reg                home_hud_compact,  // 0=标准 98px 底座, 1=极简 48px 底座
     output reg         [1:0]  data_view,         // 0=ALL, 1=TEMP, 2=HUMI, 3=LUX
     output reg                edit_limit_mode,   // 1=界面 2 警戒线编辑锁定态
     output reg         [2:0]  edit_slot,         // 0=T_MAX,1=T_MIN,2=H_MAX,3=H_MIN,4=L_MAX,5=L_MIN,6=STEP
     output reg         [2:0]  edit_step_idx,     // 0=10, 1=5, 2=1(默认), 3=0.5, 4=0.1
-    output reg         [2:0]  setting_cursor,    // 界面 3 焦点 0..7
+    output reg         [3:0]  setting_cursor,    // 界面 3 焦点 0..10（阶段 9C 扩充至 11 项）
 
     // 三路安全区间 [MIN, MAX]
     output reg  signed [15:0] t_min_x10,
@@ -47,7 +47,10 @@ module vga_ui_fsm #(
     output reg         [1:0]  humid_mode,        // 0=AUTO, 1=ON, 2=OFF
     output reg                cfg_buzz_en,       // 对应 SW[10]
     output reg                cfg_global_mute,   // 对应 SW[11]
-    output reg                cfg_theme_light    // 对应 SW[15]
+    output reg                cfg_theme_light,   // 对应 SW[15]
+    output reg         [1:0]  cfg_audio_mode,    // 0=DUAL, 1=BUZZ ONLY, 2=VOICE ONLY
+    output reg                cfg_lang_zh,       // 对应 SW[14] (0=EN, 1=ZH)
+    output reg                cfg_test_mode      // 对应 SW[13] (0=REAL, 1=TEST)
 );
 
     // 区间限幅与最小防交叉间距（三路共享 5 档原始 LSB 步进表：100/50/10/5/1）
@@ -83,7 +86,9 @@ module vga_ui_fsm #(
 
     reg [4:0]  btn_d;
     reg        sw_inited;
-    reg        sw10_d, sw11_d, sw15_d;
+    reg        sw10_d, sw11_d, sw13_d, sw14_d, sw15_d;
+    reg        test_mode_d;
+    reg [1:0]  prev_page_id;
     reg [25:0] hold_cnt;
     reg [1:0]  hold_stage;    // 0=起步延时, 1=慢速, 2=中速, 3=高速
     reg [5:0]  hold_steps;    // 当前加速段已触发步数
@@ -135,7 +140,11 @@ module vga_ui_fsm #(
             sw_inited         <= 1'b0;
             sw10_d            <= 1'b0;
             sw11_d            <= 1'b0;
+            sw13_d            <= 1'b0;
+            sw14_d            <= 1'b0;
             sw15_d            <= 1'b0;
+            test_mode_d       <= 1'b0;
+            prev_page_id      <= 2'd0;
             hold_cnt          <= 26'd0;
             hold_stage        <= 2'd0;
             hold_steps        <= 6'd0;
@@ -147,7 +156,7 @@ module vga_ui_fsm #(
             edit_limit_mode   <= 1'b0;
             edit_slot         <= 3'd0;
             edit_step_idx     <= STEP_DEF;
-            setting_cursor    <= 3'd0;
+            setting_cursor    <= 4'd0;
 
             t_min_x10         <= T_DEF_MIN;
             t_max_x10         <= T_DEF_MAX;
@@ -163,6 +172,9 @@ module vga_ui_fsm #(
             cfg_buzz_en       <= 1'b0;
             cfg_global_mute   <= 1'b0;
             cfg_theme_light   <= 1'b0;
+            cfg_audio_mode    <= 2'd0;
+            cfg_lang_zh       <= 1'b0;
+            cfg_test_mode     <= 1'b0;
         end else begin
             btn_d <= btn;
 
@@ -317,10 +329,16 @@ module vga_ui_fsm #(
             end else begin
                 // ---- NAV_MODE（全局导航态）----
                 if (btn_l) begin
-                    page_id         <= (page_id == 2'd0) ? 2'd2 : (page_id - 2'd1);
+                    if (cfg_test_mode)
+                        page_id <= (page_id == 2'd0) ? 2'd3 : (page_id - 2'd1);
+                    else
+                        page_id <= (page_id == 2'd0) ? 2'd2 : (page_id - 2'd1);
                     edit_limit_mode <= 1'b0;
                 end else if (btn_r) begin
-                    page_id         <= (page_id == 2'd2) ? 2'd0 : (page_id + 2'd1);
+                    if (cfg_test_mode)
+                        page_id <= (page_id == 2'd3) ? 2'd0 : (page_id + 2'd1);
+                    else
+                        page_id <= (page_id == 2'd2) ? 2'd0 : (page_id + 2'd1);
                     edit_limit_mode <= 1'b0;
                 end else begin
                     case (page_id)
@@ -342,24 +360,31 @@ module vga_ui_fsm #(
                             end
                         end
 
-                        2'd2: begin // 03 CONFIG (8 项设置)
+                        2'd2: begin // 03 CONFIG (11 项设置: 0..10)
                             if (btn_u)
-                                setting_cursor <= setting_cursor - 3'd1;
+                                setting_cursor <= (setting_cursor == 4'd0) ? 4'd10 : (setting_cursor - 4'd1);
                             else if (btn_dn)
-                                setting_cursor <= setting_cursor + 3'd1;
+                                setting_cursor <= (setting_cursor == 4'd10) ? 4'd0 : (setting_cursor + 4'd1);
                             else if (btn_c) begin
                                 case (setting_cursor)
-                                    3'd0: auto_react_master <= ~auto_react_master;
-                                    3'd1: led_mode          <= next_tri_mode(led_mode);
-                                    3'd2: fan_mode          <= next_tri_mode(fan_mode);
-                                    3'd3: humid_mode        <= next_tri_mode(humid_mode);
-                                    3'd4: cfg_buzz_en       <= ~cfg_buzz_en;
-                                    3'd5: cfg_global_mute   <= ~cfg_global_mute;
-                                    3'd6: home_box_id       <= ~home_box_id;
-                                    3'd7: cfg_theme_light   <= ~cfg_theme_light;
+                                    4'd0:  auto_react_master <= ~auto_react_master;
+                                    4'd1:  led_mode          <= next_tri_mode(led_mode);
+                                    4'd2:  fan_mode          <= next_tri_mode(fan_mode);
+                                    4'd3:  humid_mode        <= next_tri_mode(humid_mode);
+                                    4'd4:  cfg_buzz_en       <= ~cfg_buzz_en;
+                                    4'd5:  cfg_global_mute   <= ~cfg_global_mute;
+                                    4'd6:  home_box_id       <= ~home_box_id;
+                                    4'd7:  cfg_theme_light   <= ~cfg_theme_light;
+                                    4'd8:  cfg_audio_mode    <= next_tri_mode(cfg_audio_mode);
+                                    4'd9:  cfg_lang_zh       <= ~cfg_lang_zh;
+                                    4'd10: cfg_test_mode     <= ~cfg_test_mode;
                                     default: ;
                                 endcase
                             end
+                        end
+
+                        2'd3: begin
+                            // 04 TEST 纯只读监控页：BTNU/BTND/BTNC 严格无动作
                         end
 
                         default: page_id <= 2'd0;
@@ -368,21 +393,41 @@ module vga_ui_fsm #(
             end
 
             // ================================================================
-            // 2. 硬拨码 SW[10]/SW[11]/SW[15] 最后操作生效（上电载入 + 边沿覆盖）
+            // 2. 硬拨码 SW[10/11/13/14/15] 最后操作生效（上电载入 + 边沿覆盖）
             // ================================================================
-            sw10_d <= sw[10];
-            sw11_d <= sw[11];
-            sw15_d <= sw[15];
+            sw10_d      <= sw[10];
+            sw11_d      <= sw[11];
+            sw13_d      <= sw[13];
+            sw14_d      <= sw[14];
+            sw15_d      <= sw[15];
+            test_mode_d <= cfg_test_mode;
 
             if (!sw_inited) begin
                 sw_inited       <= 1'b1;
                 cfg_buzz_en     <= sw[10];
                 cfg_global_mute <= sw[11];
+                cfg_test_mode   <= sw[13];
+                cfg_lang_zh     <= sw[14];
                 cfg_theme_light <= sw[15];
             end else begin
                 if (sw[10] != sw10_d) cfg_buzz_en     <= sw[10];
                 if (sw[11] != sw11_d) cfg_global_mute <= sw[11];
+                if (sw[13] != sw13_d) cfg_test_mode   <= sw[13];
+                if (sw[14] != sw14_d) cfg_lang_zh     <= sw[14];
                 if (sw[15] != sw15_d) cfg_theme_light <= sw[15];
+            end
+
+            // ================================================================
+            // 3. 04 TEST 自动路由：cfg_test_mode 0->1 自动跳入，1->0 自动退回
+            // ================================================================
+            if (cfg_test_mode && !test_mode_d) begin
+                if (page_id != 2'd3)
+                    prev_page_id <= page_id;
+                page_id         <= 2'd3;
+                edit_limit_mode <= 1'b0;
+            end else if (!cfg_test_mode && test_mode_d) begin
+                if (page_id == 2'd3)
+                    page_id <= prev_page_id;
             end
         end
     end

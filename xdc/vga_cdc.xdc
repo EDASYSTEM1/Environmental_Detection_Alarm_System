@@ -19,8 +19,8 @@ set vga_payload_src [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_video_
 set vga_payload_dst [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_video_mailbox/arrived_data_reg*}]
 set_max_delay -datapath_only 10.000 -from $vga_payload_src -to $vga_payload_dst
 
-# 4) DDR2 Frame Hub 单比特同步器首级输入（init_calib_complete / underrun / line prefetch toggle）
-set ddr_sync_inputs [get_pins -hier -regexp {.*u_ddr2_hub/(calib_sync|underrun_sync|ui_req_sync)_reg\[0\]/D}]
+# 4) DDR2 Frame Hub 单比特同步器首级输入（init_calib_complete / underrun / line prefetch / audio req&ack）
+set ddr_sync_inputs [get_pins -hier -regexp {.*u_ddr2_hub/(calib_sync|underrun_sync|ui_req_sync|aud_req_sync|aud_ack_sync)_reg\[0\]/D}]
 set_false_path -to $ddr_sync_inputs
 
 # 5) DDR2 异步写 FIFO 格雷码指针跨时钟域（约束单拍延迟 < 8 ns，含综合合并的 MSB bin_reg[6]）
@@ -36,3 +36,12 @@ set_max_delay -datapath_only 8.000 -from $ddr_rptr_src -to $ddr_rptr_dst
 set ddr_req_src [get_cells -hier -filter {IS_SEQUENTIAL && (NAME =~ *u_ddr2_hub/req_line_addr_pix_reg* || NAME =~ *u_ddr2_hub/req_bank_pix_reg*)}]
 set ddr_req_dst [get_cells -hier -filter {IS_SEQUENTIAL && (NAME =~ *u_ddr2_hub/rd_pend_addr_reg* || NAME =~ *u_ddr2_hub/rd_pend_bank_reg*)}]
 set_max_delay -datapath_only 10.000 -from $ddr_req_src -to $ddr_req_dst
+
+# 7) DDR2 音频单 Burst 读地址（sys_clk -> ui_clk）与返回数据（ui_clk -> sys_clk），req/ack 握手保持稳定
+set ddr_aud_addr_src [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_ddr2_hub/aud_req_addr_sys_reg*}]
+set ddr_aud_addr_dst [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_ddr2_hub/aud_pend_addr_reg*}]
+set_max_delay -datapath_only 10.000 -from $ddr_aud_addr_src -to $ddr_aud_addr_dst
+
+set ddr_aud_data_src [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_ddr2_hub/aud_rd_data_ui_reg*}]
+set ddr_aud_data_dst [get_cells -hier -filter {IS_SEQUENTIAL && NAME =~ *u_ddr2_hub/aud_rd_data_reg*}]
+set_max_delay -datapath_only 10.000 -from $ddr_aud_data_src -to $ddr_aud_data_dst

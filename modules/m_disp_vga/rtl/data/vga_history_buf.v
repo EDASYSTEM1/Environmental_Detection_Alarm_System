@@ -28,8 +28,9 @@ module vga_history_buf #(
     input  wire        [15:0] h_max_x10,
     input  wire        [15:0] l_min,
     input  wire        [15:0] l_max,
-    input  wire               th_ok,
-    input  wire               ls_ok,
+    input  wire               temp_ok,
+    input  wire               humi_ok,
+    input  wire               lux_ok,
 
     // Stage 0 读地址 (0=最旧 .. 255=最新) -> Stage 1 同步读出
     input  wire        [7:0]  rd_idx,
@@ -100,15 +101,10 @@ module vga_history_buf #(
 
     reg [7:0]  wr_ptr;
     reg [7:0]  frame_div;
-    reg        th_seeded;
-    reg        ls_seeded;
-    reg        th_seeding;
-    reg        ls_seeding;
-    reg [7:0]  th_seed_addr;
-    reg [7:0]  ls_seed_addr;
-    reg [7:0]  th_seed_t_val;
-    reg [7:0]  th_seed_h_val;
-    reg [7:0]  ls_seed_l_val;
+    reg        t_seeded,  h_seeded,  l_seeded;
+    reg        t_seeding, h_seeding, l_seeding;
+    reg [7:0]  t_seed_addr, h_seed_addr, l_seed_addr;
+    reg [7:0]  t_seed_val,  h_seed_val,  l_seed_val;
 
     wire [7:0] qt_now = quant_temp(temp_x10);
     wire [7:0] qh_now = quant_1000(humi_x10);
@@ -128,22 +124,24 @@ module vga_history_buf #(
         l_prev_q <= l_ram_prev[rd_addr_prev];
     end
 
-    // 写入地址与使能
-    reg       th_we;
-    reg [7:0] th_waddr, th_wt_data, th_wh_data;
-    reg       ls_we;
-    reg [7:0] ls_waddr, ls_wl_data;
+    // 写入地址与使能（三路完全独立，单路离线绝不冻结另两路波形采样）
+    reg       t_we, h_we, l_we;
+    reg [7:0] t_waddr, t_wdata;
+    reg [7:0] h_waddr, h_wdata;
+    reg [7:0] l_waddr, l_wdata;
 
     always @(posedge pix_clk) begin
-        if (th_we) begin
-            t_ram_cur[th_waddr]  <= th_wt_data;
-            t_ram_prev[th_waddr] <= th_wt_data;
-            h_ram_cur[th_waddr]  <= th_wh_data;
-            h_ram_prev[th_waddr] <= th_wh_data;
+        if (t_we) begin
+            t_ram_cur[t_waddr]  <= t_wdata;
+            t_ram_prev[t_waddr] <= t_wdata;
         end
-        if (ls_we) begin
-            l_ram_cur[ls_waddr]  <= ls_wl_data;
-            l_ram_prev[ls_waddr] <= ls_wl_data;
+        if (h_we) begin
+            h_ram_cur[h_waddr]  <= h_wdata;
+            h_ram_prev[h_waddr] <= h_wdata;
+        end
+        if (l_we) begin
+            l_ram_cur[l_waddr]  <= l_wdata;
+            l_ram_prev[l_waddr] <= l_wdata;
         end
     end
 
@@ -151,22 +149,16 @@ module vga_history_buf #(
         if (pix_rst) begin
             wr_ptr        <= 8'd0;
             frame_div     <= 8'd0;
-            th_seeded     <= 1'b0;
-            ls_seeded     <= 1'b0;
-            th_seeding    <= 1'b0;
-            ls_seeding    <= 1'b0;
-            th_seed_addr  <= 8'd0;
-            ls_seed_addr  <= 8'd0;
-            th_seed_t_val <= 8'd138;
-            th_seed_h_val <= 8'd140;
-            ls_seed_l_val <= 8'd82;
-            th_we         <= 1'b0;
-            ls_we         <= 1'b0;
-            th_waddr      <= 8'd0;
-            th_wt_data    <= 8'd0;
-            th_wh_data    <= 8'd0;
-            ls_waddr      <= 8'd0;
-            ls_wl_data    <= 8'd0;
+            t_seeded      <= 1'b0; h_seeded    <= 1'b0; l_seeded    <= 1'b0;
+            t_seeding     <= 1'b0; h_seeding   <= 1'b0; l_seeding   <= 1'b0;
+            t_seed_addr   <= 8'd0; h_seed_addr <= 8'd0; l_seed_addr <= 8'd0;
+            t_seed_val    <= 8'd138;
+            h_seed_val    <= 8'd140;
+            l_seed_val    <= 8'd82;
+            t_we          <= 1'b0; h_we        <= 1'b0; l_we        <= 1'b0;
+            t_waddr       <= 8'd0; t_wdata     <= 8'd0;
+            h_waddr       <= 8'd0; h_wdata     <= 8'd0;
+            l_waddr       <= 8'd0; l_wdata     <= 8'd0;
             q_t_live      <= 8'd138;
             q_h_live      <= 8'd140;
             q_l_live      <= 8'd82;
@@ -183,32 +175,44 @@ module vga_history_buf #(
             stat_l_min    <= 16'd320;
             stat_l_max    <= 16'd320;
         end else begin
-            th_we <= 1'b0;
-            ls_we <= 1'b0;
+            t_we <= 1'b0;
+            h_we <= 1'b0;
+            l_we <= 1'b0;
 
-            // 首帧快速 256 拍预填（在场消隐 49500 拍内瞬时完成）
-            if (th_seeding) begin
-                th_we        <= 1'b1;
-                th_waddr     <= th_seed_addr;
-                th_wt_data   <= th_seed_t_val;
-                th_wh_data   <= th_seed_h_val;
-                if (th_seed_addr == 8'd255) begin
-                    th_seeding <= 1'b0;
-                    th_seeded  <= 1'b1;
+            // 首帧快速 256 拍独立预填（在场消隐 49500 拍内瞬时完成）
+            if (t_seeding) begin
+                t_we    <= 1'b1;
+                t_waddr <= t_seed_addr;
+                t_wdata <= t_seed_val;
+                if (t_seed_addr == 8'd255) begin
+                    t_seeding <= 1'b0;
+                    t_seeded  <= 1'b1;
                 end else begin
-                    th_seed_addr <= th_seed_addr + 8'd1;
+                    t_seed_addr <= t_seed_addr + 8'd1;
                 end
             end
 
-            if (ls_seeding) begin
-                ls_we      <= 1'b1;
-                ls_waddr   <= ls_seed_addr;
-                ls_wl_data <= ls_seed_l_val;
-                if (ls_seed_addr == 8'd255) begin
-                    ls_seeding <= 1'b0;
-                    ls_seeded  <= 1'b1;
+            if (h_seeding) begin
+                h_we    <= 1'b1;
+                h_waddr <= h_seed_addr;
+                h_wdata <= h_seed_val;
+                if (h_seed_addr == 8'd255) begin
+                    h_seeding <= 1'b0;
+                    h_seeded  <= 1'b1;
                 end else begin
-                    ls_seed_addr <= ls_seed_addr + 8'd1;
+                    h_seed_addr <= h_seed_addr + 8'd1;
+                end
+            end
+
+            if (l_seeding) begin
+                l_we    <= 1'b1;
+                l_waddr <= l_seed_addr;
+                l_wdata <= l_seed_val;
+                if (l_seed_addr == 8'd255) begin
+                    l_seeding <= 1'b0;
+                    l_seeded  <= 1'b1;
+                end else begin
+                    l_seed_addr <= l_seed_addr + 8'd1;
                 end
             end
 
@@ -224,33 +228,41 @@ module vga_history_buf #(
                 q_l_min  <= quant_1000(l_min);
                 q_l_max  <= quant_1000(l_max);
 
-                // 统计极值更新
-                if (th_ok) begin
-                    if (!th_seeded && !th_seeding) begin
-                        stat_t_min    <= temp_x10;
-                        stat_t_max    <= temp_x10;
-                        stat_h_min    <= humi_x10;
-                        stat_h_max    <= humi_x10;
-                        th_seeding    <= 1'b1;
-                        th_seed_addr  <= 8'd0;
-                        th_seed_t_val <= qt_now;
-                        th_seed_h_val <= qh_now;
-                    end else if (th_seeded) begin
+                // 三路统计极值与首次预填完全独立
+                if (temp_ok) begin
+                    if (!t_seeded && !t_seeding) begin
+                        stat_t_min  <= temp_x10;
+                        stat_t_max  <= temp_x10;
+                        t_seeding   <= 1'b1;
+                        t_seed_addr <= 8'd0;
+                        t_seed_val  <= qt_now;
+                    end else if (t_seeded) begin
                         if (temp_x10 < stat_t_min) stat_t_min <= temp_x10;
                         if (temp_x10 > stat_t_max) stat_t_max <= temp_x10;
+                    end
+                end
+
+                if (humi_ok) begin
+                    if (!h_seeded && !h_seeding) begin
+                        stat_h_min  <= humi_x10;
+                        stat_h_max  <= humi_x10;
+                        h_seeding   <= 1'b1;
+                        h_seed_addr <= 8'd0;
+                        h_seed_val  <= qh_now;
+                    end else if (h_seeded) begin
                         if (humi_x10 < stat_h_min) stat_h_min <= humi_x10;
                         if (humi_x10 > stat_h_max) stat_h_max <= humi_x10;
                     end
                 end
 
-                if (ls_ok) begin
-                    if (!ls_seeded && !ls_seeding) begin
-                        stat_l_min    <= lux;
-                        stat_l_max    <= lux;
-                        ls_seeding    <= 1'b1;
-                        ls_seed_addr  <= 8'd0;
-                        ls_seed_l_val <= ql_now;
-                    end else if (ls_seeded) begin
+                if (lux_ok) begin
+                    if (!l_seeded && !l_seeding) begin
+                        stat_l_min  <= lux;
+                        stat_l_max  <= lux;
+                        l_seeding   <= 1'b1;
+                        l_seed_addr <= 8'd0;
+                        l_seed_val  <= ql_now;
+                    end else if (l_seeded) begin
                         if (lux < stat_l_min) stat_l_min <= lux;
                         if (lux > stat_l_max) stat_l_max <= lux;
                     end
@@ -259,17 +271,21 @@ module vga_history_buf #(
                 // 按 SAMPLE_FRAMES 节拍推进环形缓冲写指针
                 if (frame_div >= (SAMPLE_FRAMES - 1)) begin
                     frame_div <= 8'd0;
-                    if (th_seeded || ls_seeded) begin
-                        if (th_seeded && th_ok) begin
-                            th_we      <= 1'b1;
-                            th_waddr   <= wr_ptr;
-                            th_wt_data <= qt_now;
-                            th_wh_data <= qh_now;
+                    if (t_seeded || h_seeded || l_seeded) begin
+                        if (t_seeded && temp_ok) begin
+                            t_we    <= 1'b1;
+                            t_waddr <= wr_ptr;
+                            t_wdata <= qt_now;
                         end
-                        if (ls_seeded && ls_ok) begin
-                            ls_we      <= 1'b1;
-                            ls_waddr   <= wr_ptr;
-                            ls_wl_data <= ql_now;
+                        if (h_seeded && humi_ok) begin
+                            h_we    <= 1'b1;
+                            h_waddr <= wr_ptr;
+                            h_wdata <= qh_now;
+                        end
+                        if (l_seeded && lux_ok) begin
+                            l_we    <= 1'b1;
+                            l_waddr <= wr_ptr;
+                            l_wdata <= ql_now;
                         end
                         wr_ptr <= wr_ptr + 8'd1;
                     end

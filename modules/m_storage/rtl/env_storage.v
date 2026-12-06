@@ -43,10 +43,15 @@ module env_storage #(
     output wire               ddr_wr_en,
     output wire        [26:0] ddr_wr_addr,
     output wire        [127:0] ddr_wr_data,
-    // 输出给 VGA 邮箱的 DDR2 场景元数据（12 槽位：slot == ddr_scene_id）
+    // 输出给 VGA 邮箱的 DDR2 场景元数据（16 槽位：slot == ddr_scene_id）
     output wire               ddr_scene_ready,
     output wire        [3:0]  ddr_scene_id,
     output wire               ddr_loading,
+    // 阶段 9B：AUDIO/VOICE.BIN 索引装填与就绪信号
+    output wire               voice_idx_we,
+    output wire        [6:0]  voice_idx_addr,
+    output wire        [63:0] voice_idx_data,
+    output wire               ddr_voice_ready,
     // 映射到板载 LED[15:9]
     output wire        [6:0]  status_led
 );
@@ -172,6 +177,13 @@ module env_storage #(
     wire [7:0]   bmp_byte;
     wire [127:0] log_data;
 
+    wire         voice_wr_en;
+    wire [26:0]  voice_wr_addr;
+    wire [127:0] voice_wr_data;
+    wire         bmp_ddr_wr_en;
+    wire [26:0]  bmp_ddr_wr_addr;
+    wire [127:0] bmp_ddr_wr_data;
+
     fat32_store u_files (
         .clk              (clk),
         .rst              (media_rst),
@@ -203,7 +215,14 @@ module env_storage #(
         .fs_error         (fs_error),
         .bg_missing       (bg_missing),
         .ddr_scene_ready  (ddr_scene_ready),
-        .ddr_scene_id     (ddr_scene_id)
+        .ddr_scene_id     (ddr_scene_id),
+        .voice_wr_en      (voice_wr_en),
+        .voice_wr_addr    (voice_wr_addr),
+        .voice_wr_data    (voice_wr_data),
+        .voice_idx_we     (voice_idx_we),
+        .voice_idx_addr   (voice_idx_addr),
+        .voice_idx_data   (voice_idx_data),
+        .ddr_voice_ready  (ddr_voice_ready)
     );
 
     bmp_loader u_image (
@@ -214,13 +233,18 @@ module env_storage #(
         .bmp_valid        (bmp_valid),
         .bmp_data         (bmp_byte),
         .bmp_end          (bmp_end),
-        .ddr_wr_en        (ddr_wr_en),
-        .ddr_wr_addr      (ddr_wr_addr),
-        .ddr_wr_data      (ddr_wr_data),
+        .ddr_wr_en        (bmp_ddr_wr_en),
+        .ddr_wr_addr      (bmp_ddr_wr_addr),
+        .ddr_wr_data      (bmp_ddr_wr_data),
         .frame_done_pulse (frame_done_pulse),
         .bg_loading       (ddr_loading),
         .bmp_error        (bmp_error)
     );
+
+    // fat32_store 不会同时加载 BMP 与 VOICE.BIN，直接二选一复用 DDR2 写端口
+    assign ddr_wr_en   = voice_wr_en ? 1'b1          : bmp_ddr_wr_en;
+    assign ddr_wr_addr = voice_wr_en ? voice_wr_addr : bmp_ddr_wr_addr;
+    assign ddr_wr_data = voice_wr_en ? voice_wr_data : bmp_ddr_wr_data;
 
     reg [31:0] uptime_s;
     always @(posedge clk) begin

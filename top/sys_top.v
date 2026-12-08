@@ -207,7 +207,8 @@ module sys_top #(
         .CLK_HZ     (CLK_HZ),
         .N_LED      (25),               // 发 25 颗的数据；灯带少于 25 颗也能用
         .LUX_DARK   (48),               // ≤ 48 lux 全亮
-        .LUX_BRIGHT (560)               // ≥ 560 lux 全灭
+        .LUX_BRIGHT (560),              // ≥ 560 lux 全灭
+        .DEMO_RAINBOW (1)               // 调试：1 = 彩灯自检（不看光照）；正式改 0
     ) u_ws2812 (
         .clk  (CLK100MHZ),
         .rst  (rst),

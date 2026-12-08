@@ -33,7 +33,8 @@ module sys_tb;
     wire        oled_cs, oled_sdin, oled_sclk, oled_dc, oled_res;
     wire        hygro_scl, hygro_sda;
     wire        als_cs, als_sclk;
-    reg         als_miso = 1'b0;
+    wire        als_miso;
+    wire        ws2812_din;
     wire [3:0]  vga_r, vga_g, vga_b;
     wire        vga_hs, vga_vs;
     wire        buzz;
@@ -47,11 +48,17 @@ module sys_tb;
     integer uart_toggles = 0;
     reg     uart_q       = 1'b1;
 
+    // WS2812 同理：跑起来后 DIN 会不停翻转
+    integer ws_toggles = 0;
+    reg     ws_q       = 1'b0;
+
     always @(posedge clk) begin
         buzz_q <= buzz;
         if (buzz != buzz_q) buzz_toggles = buzz_toggles + 1;
         uart_q <= uart_txd;
         if (uart_txd != uart_q) uart_toggles = uart_toggles + 1;
+        ws_q <= ws2812_din;
+        if (ws2812_din != ws_q) ws_toggles = ws_toggles + 1;
     end
 
     // ---------------- 待测设计 ----------------
@@ -79,8 +86,32 @@ module sys_tb;
         .VGA_HS    (vga_hs),
         .VGA_VS    (vga_vs),
         .BUZZ      (buzz),
+        .WS2812_DIN(ws2812_din),
         .UART_TXD  (uart_txd)
     );
+
+    // ---------------- Pmod ALS 行为模型：固定码值 124 → 320 lux ----------------
+    //  真驱动从第 4 个 SCLK 上升沿开始抓 8 bit（bit 3..10），
+    //  所以帧 = 3 个前导 0 + 码值（MSB 先）+ 5 个后导 0；码值 124 查表正好 320 lux。
+    //  注意时间顺序：数组下标 3 = code[7]，下标 10 = code[0]。
+    //  这样既验证了真 ALS 驱动能抓到数，又保持原 sys_tb 的 320 lux 断言不变。
+    localparam [7:0] ALS_CODE = 8'd124;
+    reg [15:0] als_frame = {5'b0, ALS_CODE[0], ALS_CODE[1], ALS_CODE[2],
+                            ALS_CODE[3], ALS_CODE[4], ALS_CODE[5],
+                            ALS_CODE[6], ALS_CODE[7], 3'b0};
+    reg [4:0]  als_idx    = 5'd0;
+    reg        als_miso_r = 1'b0;
+
+    assign als_miso = als_miso_r;
+
+    always @(negedge als_cs)
+        als_idx <= 5'd0;
+
+    always @(negedge als_sclk)
+        if (!als_cs) begin
+            als_miso_r <= als_frame[als_idx];
+            als_idx    <= als_idx + 5'd1;
+        end
 
     // ---------------- 检查任务 ----------------
     task check;
@@ -134,6 +165,7 @@ module sys_tb;
         check("LED[7:4] = src",          led[7:4] == 4'b0001);
         check("buzzer silent by default", buzz == 1'b0);
         check("uart reporting (line toggles)", uart_toggles > 0);
+        check("ws2812 dimmer sending",  ws_toggles > 0);
 
         // 5) 按键消抖：按住 BTNC
         btn[0] = 1'b1;

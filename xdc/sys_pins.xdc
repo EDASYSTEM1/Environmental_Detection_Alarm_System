@@ -146,6 +146,17 @@ set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS
 set_property -dict { PACKAGE_PIN A14   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
 
 ## ============================================================================
+##  Pmod JD 第 4 脚 —— WS2812B 灯带 DIN（v4 新增：光照反相调光）
+##
+##  这次用户说的“JD 4 号口”是板上真正的 Pmod JD 排针（不是上面那个 JXADC）：
+##      JD[1]=H4  JD[2]=H1  JD[3]=G1  JD[4]=G3（IO_L20N_T3_35，bank 35）
+##      JD[5]/[11]=GND   JD[6]/[12]=3.3V
+##  接线：灯带 5V 外部供电，GND 与 Pmod GND 共地；DIN 串 330Ω。
+##  3.3V 逻辑推 5V 灯带（VIH≈3.5V）偏临界，必要时加 74HCT125/245 电平转换。
+## ============================================================================
+set_property -dict { PACKAGE_PIN G3    IOSTANDARD LVCMOS33 } [get_ports { WS2812_DIN }]
+
+## ============================================================================
 ##  板载 USB-UART —— 串口上报（115200 8N1）
 ##
 ##  Nexys A7 的 FTDI 芯片有两个通道：A=JTAG（烧板），B=UART。

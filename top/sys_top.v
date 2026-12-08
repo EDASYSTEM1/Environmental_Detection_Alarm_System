@@ -23,7 +23,11 @@
 //  唯一需要改这里的情况：新增模块、或接口协议变更（见 docs/接口协议.md 第七节）。
 // ============================================================================
 module sys_top #(
-    parameter integer CLK_HZ = 100_000_000      // 仿真时改成 1000 可以跑得飞快
+    parameter integer CLK_HZ = 100_000_000,     // 仿真时改成 1000 可以跑得飞快
+    // ALS 光照驱动参数（成员B 的真驱动）：49 → 1 MHz SCLK；
+    // AUTO_INIT_SAMPLE=1 → 复位后自动采一帧，上电马上就有光强给灯带调光
+    parameter integer ALS_HALF_PERIOD_LAST = 49,
+    parameter integer ALS_AUTO_INIT_SAMPLE = 1
 ) (
     input  wire        CLK100MHZ,     // E3   100 MHz
     input  wire        CPU_RESETN,    // C12  复位，低有效
@@ -58,6 +62,9 @@ module sys_top #(
 
     // ---------------- Pmod JD（丝印 JXADC）：自制蜂鸣器模块 ----------------
     output wire        BUZZ,
+
+    // ---------------- Pmod JD 第 4 脚：WS2812B 灯带（光照反相调光，v4）----------------
+    output wire        WS2812_DIN,
 
     // ---------------- 板载 USB-UART（串口上报给上位机）----------------
     output wire        UART_TXD
@@ -119,7 +126,10 @@ module sys_top #(
     wire        [7:0]  ls_status;
     wire               ls_valid;
 
-    light_sensor u_light_sensor (
+    light_sensor #(
+        .HALF_PERIOD_LAST (ALS_HALF_PERIOD_LAST),
+        .AUTO_INIT_SAMPLE (ALS_AUTO_INIT_SAMPLE)
+    ) u_light_sensor (
         .clk         (CLK100MHZ),
         .rst         (rst),
         .sample_tick (tick_1hz),
@@ -187,6 +197,23 @@ module sys_top #(
         .alarm_src     (alarm_src),
         .led           (LED),
         .buzz          (BUZZ)
+    );
+
+    // ========================================================================
+    // 4.1 WS2812B 灯带调光（v4 新增：光照低 → 灯亮，光照高 → 灯暗）
+    //     lux 来自上面的快照；每 1 Hz 刷一帧；接 Pmod JD 第 4 脚（JD[4] = G3）
+    // ========================================================================
+    ws2812_drv #(
+        .CLK_HZ     (CLK_HZ),
+        .N_LED      (16),               // 发 16 颗的数据；灯带少于 16 颗也能用
+        .LUX_DARK   (48),               // ≤ 48 lux 全亮
+        .LUX_BRIGHT (560)               // ≥ 560 lux 全灭
+    ) u_ws2812 (
+        .clk  (CLK100MHZ),
+        .rst  (rst),
+        .tick (tick_1hz),
+        .lux  (lux),
+        .dout (WS2812_DIN)
     );
 
     // ========================================================================

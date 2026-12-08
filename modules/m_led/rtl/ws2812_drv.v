@@ -90,7 +90,7 @@ module ws2812_drv #(
     // ---- 当前 bit 的颜色/值 ----
     // bit 顺序 GRB：bpos[4:3] = 0 绿、1 红、2 蓝；bpos[2:0] = 该通道内第几位
     wire [2:0]  pal_idx   = (sec[2:0] + lidx[2:0]) & 3'd7;
-    wire [23:0] demo_col  = pal(pal_idx);
+    wire [23:0] demo_col  = (DEMO_RAINBOW == 2) ? 24'hFFFFFF : pal(pal_idx);
     wire [4:0]  comp      = bpos[4:3];
     wire [4:0]  bitn      = bpos[2:0];
     wire        demo_b    = demo_col[23 - comp * 8 - bitn];
@@ -101,7 +101,7 @@ module ws2812_drv #(
     wire [4:0]  nxt_bpos  = (bpos == 5'd23) ? 5'd0 : (bpos + 5'd1);
     wire [4:0]  nxt_lidx  = (bpos == 5'd23) ? (lidx + 5'd1) : lidx;
     wire [2:0]  nxt_pidx  = (sec[2:0] + nxt_lidx[2:0]) & 3'd7;
-    wire [23:0] nxt_col   = pal(nxt_pidx);
+    wire [23:0] nxt_col   = (DEMO_RAINBOW == 2) ? 24'hFFFFFF : pal(nxt_pidx);
     wire        nxt_demo  = nxt_col[23 - nxt_bpos[4:3] * 8 - nxt_bpos[2:0]];
     wire        nxt_b     = DEMO_RAINBOW ? nxt_demo : level[7 - nxt_bpos[2:0]];
 

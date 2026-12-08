@@ -4,7 +4,7 @@
 
 ## 功能
 
-环境照度 **低 → 灯带变亮**，照度 **高 → 灯带变暗**，`≥560 lux` 熄灭，`≤48 lux` 全亮 255：
+环境照度 **低 → 灯带变亮**，照度 **高 → 灯带变暗**，`≥560 lux` 熄灭，`≤48 lux` 全亮 255（输出**白光**，G=R=B）：
 
 `brightness = clamp(560 - lux, 0, 512) * 255 / 512`
 
@@ -14,22 +14,24 @@
 
 - 亮度每 1 s 刷新一次（复用 `tick_1hz`），不影响报警 / OLED / 串口逻辑。
 - 灯带按 **25 颗**发（`N_LED=25`）；少于 25 颗多余数据自动忽略，多于 25 颗需改参数重出 bit。
-- 颜色为白色（G=R=B=brightness）。
+- 光强来自 `light_sensor` 真驱动（ADC081S021 查表得到 `lux`）；没有 ALS 时 lux=0 → 全亮。
 
-## 彩灯自检模式（调试）
+## 演示/调试模式（顶层参数 `WS2812_DEMO`）
 
-`ws2812_drv` 新增参数 `DEMO_RAINBOW`：
+`top/sys_top.v` 参数 `WS2812_DEMO`（默认 **0**）：
 
-- `0`（正式）：光照反相调光；
-- `1`：彩灯自检——25 颗按 8 色环（红/橙/黄/绿/青/蓝/紫/白）轮转，色相 = (秒计数 + 灯序号) % 8，1 s 转一格，整条呈彩带流动；不读光照，用来单独验证灯珠、数据链和 G/R/B 三个颜色通道。
+- `0`（正式）：光照反相调光白光；
+- `1`：彩灯自检——8 色环轮转（红/橙/黄/绿/青/蓝/紫/白），1 s 转一格，不看光照；
+- `2`：全白满亮——不看光照，恒定 255 白，现场排查灯带好坏用。
 
-当前 `top/sys_top.v` 例化里写的是 `.DEMO_RAINBOW(1)`；调试完成后改成 `0` 重出 bit 即回到光照调光，其余逻辑不受影响。
+`ws2812_drv` 内部对应参数 `DEMO_RAINBOW`（0/1/2），仿真 tb 默认 0。
 
 ## 顶层接口（唯一新增）
 
 | 端口 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `WS2812_DIN` | output | `G3` / `LVCMOS33` | Pmod JD 第 4 脚，接灯带 DIN |
+| `WS2812_JD1/2/3/7/8/9/10` | output | H4/H1/G1/H2/G4/G2/F3 | 调试用：同一信号复制到 JD 其余 7 个信号脚（现场插线方向不确定时用），正式集成可删 |
 
 参数：`ALS_HALF_PERIOD_LAST=49`、`ALS_AUTO_INIT_SAMPLE=1`（`light_sensor` 用），`CLK_HZ=100_000_000` 不变。
 
@@ -37,13 +39,13 @@
 
 | 文件 | 说明 |
 |---|---|
-| `modules/m_led/rtl/ws2812_drv.v` | 新增：24 bit GRB 归零码发送 + lux→亮度映射（100 MHz：T0H=40 拍、T1H=80 拍、TBIT=125 拍、复位 28000 拍） |
+| `modules/m_led/rtl/ws2812_drv.v` | 新增：24 bit GRB 归零码发送 + lux→亮度映射（100 MHz：T0H=40 拍、T1H=80 拍、TBIT=125 拍、复位 28000 拍）；`DEMO_RAINBOW` 0/1/2 |
 | `modules/m_led/sim/tb_ws2812_drv.v` | 新增：DIN 解码校验、亮度映射、无 tick 不重发、帧间复位 |
 | `modules/m_sensor_light/rtl/light_sensor.v` | 空壳（320 lux）→ 成员 B 真驱动（ADC081S021，16 bit 帧，bit3..10，lux 查表） |
 | `modules/m_sensor_light/sim/tb_light_sensor.v` | 重写为真驱动版（ADC 行为模型 + 帧序 + 断言） |
-| `top/sys_top.v` | 新端口 + 参数 + `u_ws2812` 例化；其余不动 |
-| `top/sys_tb.v` | 加 Pmod ALS 模型（码值 124 → 320 lux）与灯带发送检查 |
-| `xdc/sys_pins.xdc` | 增加 `WS2812_DIN → G3` |
+| `top/sys_top.v` | 新端口 + `WS2812_DEMO` 参数 + `u_ws2812` 例化；其余不动 |
+| `top/sys_tb.v` | 加 Pmod ALS 模型（码值 124 → 320 lux）与灯带发送检查；tb 里 `WS2812_DEMO=0` |
+| `xdc/sys_pins.xdc` | `WS2812_DIN → G3`，另加 JD1/2/3/7/8/9/10 调试脚 |
 | `scripts/sim_iverilog.bat` | RTL 列表加 `ws2812_drv.v`，测试 7 → 8 |
 
 ## 接线（Nexys A7）
@@ -59,7 +61,7 @@
 ## 验证
 
 - Icarus：`scripts\sim_iverilog.bat` → 8/8 PASS。
-- Vivado 2026.1：WNS **+0.899 ns**、WHS **+0.062 ns**、LUT 703 / FF 446 / IOB 72，`bitstream/top.bit` 已生成并入库。
+- Vivado 2026.1：WNS **+0.962 ns**、WHS **+0.102 ns**，`bitstream/top.bit` 已生成并入库。
 - 上板：`PROGRAM_OK`；COM19 @115200 输出 `$ENV,T=+25.3,H=55.0,L=0046,A=2,S=03`（真 ALS 在采数）。
 
 > 本机 Vivado BASIC 授权无 xsim，功能仿真是 Icarus；QSPI Flash 烧不进去（老问题），掉电后重新跑 `tools\program_board.bat` 下载 `bitstream\top.bit` 即可。

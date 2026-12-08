@@ -156,6 +156,17 @@ set_property -dict { PACKAGE_PIN A14   IOSTANDARD LVCMOS33 } [get_ports { BUZZ }
 ## ============================================================================
 set_property -dict { PACKAGE_PIN G3    IOSTANDARD LVCMOS33 } [get_ports { WS2812_DIN }]
 
+## ---- 调试：同一路灯带数据复制到 JD 其余 7 个信号脚 ----
+## 用户数脚方向可能反（从左上角逆时针/顺时针），8 个信号脚全驱动后，
+## 数据线插在 JD 任意一个信号孔都能收到 WS2812 数据；正式版删掉这几行即可。
+set_property -dict { PACKAGE_PIN H4  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD1 }]
+set_property -dict { PACKAGE_PIN H1  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD2 }]
+set_property -dict { PACKAGE_PIN G1  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD3 }]
+set_property -dict { PACKAGE_PIN H2  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD7 }]
+set_property -dict { PACKAGE_PIN G4  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD8 }]
+set_property -dict { PACKAGE_PIN G2  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD9 }]
+set_property -dict { PACKAGE_PIN F3  IOSTANDARD LVCMOS33 } [get_ports { WS2812_JD10 }]
+
 ## ============================================================================
 ##  板载 USB-UART —— 串口上报（115200 8N1）
 ##

@@ -62,7 +62,7 @@ module sys_tb;
     end
 
     // ---------------- 待测设计 ----------------
-    sys_top #(.CLK_HZ(1000)) dut (
+    sys_top #(.CLK_HZ(1000), .WS2812_DEMO(0)) dut (
         .CLK100MHZ (clk),
         .CPU_RESETN(arst_n),
         .SW        (sw),

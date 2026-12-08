@@ -27,7 +27,9 @@ module sys_top #(
     // ALS 光照驱动参数（成员B 的真驱动）：49 → 1 MHz SCLK；
     // AUTO_INIT_SAMPLE=1 → 复位后自动采一帧，上电马上就有光强给灯带调光
     parameter integer ALS_HALF_PERIOD_LAST = 49,
-    parameter integer ALS_AUTO_INIT_SAMPLE = 1
+    parameter integer ALS_AUTO_INIT_SAMPLE = 1,
+    // 灯带演示模式：0 = 光照反相调光（正式）；1 = 彩灯；2 = 全白满亮（现场排查用）
+    parameter integer WS2812_DEMO = 0
 ) (
     input  wire        CLK100MHZ,     // E3   100 MHz
     input  wire        CPU_RESETN,    // C12  复位，低有效
@@ -65,6 +67,17 @@ module sys_top #(
 
     // ---------------- Pmod JD 第 4 脚：WS2812B 灯带（光照反相调光，v4）----------------
     output wire        WS2812_DIN,
+
+    // ---------------- 调试：同一路灯带数据同时驱动 JD 的 8 个信号脚 ----------------
+    // 目的：用户数脚方向可能插错（顺时针/逆时针、从哪头数），把 8 个信号脚全驱动，
+    //      插在 JD 任意一个信号孔都能收到数据；正式版只保留 WS2812_DIN（JD[4]=G3）。
+    output wire        WS2812_JD1,    // JD 第 1 脚  H4
+    output wire        WS2812_JD2,    // JD 第 2 脚  H1
+    output wire        WS2812_JD3,    // JD 第 3 脚  G1
+    output wire        WS2812_JD7,    // JD 第 7 脚  H2
+    output wire        WS2812_JD8,    // JD 第 8 脚  G4
+    output wire        WS2812_JD9,    // JD 第 9 脚  G2
+    output wire        WS2812_JD10,   // JD 第 10 脚 F3
 
     // ---------------- 板载 USB-UART（串口上报给上位机）----------------
     output wire        UART_TXD
@@ -208,7 +221,7 @@ module sys_top #(
         .N_LED      (25),               // 发 25 颗的数据；灯带少于 25 颗也能用
         .LUX_DARK   (48),               // ≤ 48 lux 全亮
         .LUX_BRIGHT (560),              // ≥ 560 lux 全灭
-        .DEMO_RAINBOW (1)               // 调试：1 = 彩灯自检（不看光照）；正式改 0
+        .DEMO_RAINBOW (WS2812_DEMO)     // 0 = 光照调光；1 = 彩灯；2 = 全白满亮
     ) u_ws2812 (
         .clk  (CLK100MHZ),
         .rst  (rst),
@@ -216,6 +229,15 @@ module sys_top #(
         .lux  (lux),
         .dout (WS2812_DIN)
     );
+
+    // 调试：把灯带数据复制到 JD 其余 7 个信号脚（数脚方向/插错孔也能亮）
+    assign WS2812_JD1  = WS2812_DIN;
+    assign WS2812_JD2  = WS2812_DIN;
+    assign WS2812_JD3  = WS2812_DIN;
+    assign WS2812_JD7  = WS2812_DIN;
+    assign WS2812_JD8  = WS2812_DIN;
+    assign WS2812_JD9  = WS2812_DIN;
+    assign WS2812_JD10 = WS2812_DIN;
 
     // ========================================================================
     // 5. 显示

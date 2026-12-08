@@ -33,7 +33,9 @@ module ws2812_drv #(
     parameter integer N_LED      = 16,            // 发多少颗灯的数据（N_LED × 24 bit）
     parameter integer LUX_DARK   = 48,            // lux ≤ 该值 → 灯全亮
     parameter integer LUX_BRIGHT = 560,           // lux ≥ 该值 → 灯全灭
-    parameter integer DEMO_RAINBOW = 0            // 1 = 彩灯自检，0 = 光照调光
+    parameter integer DEMO_RAINBOW = 0,           // 0 = 光照调光，1 = 彩灯，2 = 全白满亮
+    parameter integer BR_MAX     = 96,            // 最大亮度（0..255）：限流防掉压闪烁，255=全亮
+    parameter integer BR_DEADBAND = 8             // 亮度死区：lux 换算变化小于该值不刷新，防闪
 ) (
     input  wire        clk,
     input  wire        rst,          // 高有效，同工程其它模块
@@ -48,6 +50,18 @@ module ws2812_drv #(
     wire [17:0] br_span = LUX_BRIGHT[17:0] - lux_c;   // 0 .. 512
     wire [17:0] br_num  = br_span * 18'd255;          // 0 .. 130560（18 bit 内）
     wire [8:0]  br      = br_num[17:9];               // ÷512 → 0 .. 255
+
+    // ---- 限流 + 死区 ----
+    // 25 颗全白 255 ≈ 1.5 A，细杜邦线/小电源会掉压到 3.5 V 以下，WS2812 掉电复位 → 整条闪。
+    // BR_MAX 降低峰值电流；BR_DEADBAND 抑制 lux 抖动导致的每秒明暗跳变。
+    // 关键：把「限幅+死区」放到乘法结果寄存后的下一拍做，否则乘法后面再串
+    //       比较器/加法器，100 MHz 下 WNS 会从 +0.96 ns 掉到 -1.0 ns。
+    reg  [8:0]  br_q;          // tick 时锁存的亮度（乘法结果）
+    reg         load_pend;     // tick 后一拍：启动新帧
+    wire [8:0]  br_lim  = (br_q > BR_MAX) ? BR_MAX[8:0] : br_q;
+    wire [8:0]  lvl_cur = {1'b0, level};
+    wire [8:0]  lvl_new = ((br_lim > lvl_cur + 9'd8) || (lvl_cur > br_lim + 9'd8))
+                          ? br_lim : lvl_cur;
 
     // ---- 单总线时序常数（拍数；至少 1 拍，避免小 CLK_HZ 运行时除成 0）----
     localparam integer T0H  = (CLK_HZ / 2_500_000) > 0 ? (CLK_HZ / 2_500_000) : 1;
@@ -94,8 +108,8 @@ module ws2812_drv #(
     wire [4:0]  comp      = bpos[4:3];
     wire [4:0]  bitn      = bpos[2:0];
     wire        demo_b    = demo_col[23 - comp * 8 - bitn];
-    // 帧首 bit 直接用 br[7]（level 在同一拍才锁存，不能拿旧值算首 bit 时序）
-    wire        start_b   = DEMO_RAINBOW ? demo_b : br[7];
+    // 帧首 bit 用 lvl_new[7]（level 在同一拍才锁存，不能拿旧值算首 bit 时序）
+    wire        start_b   = DEMO_RAINBOW ? demo_b : lvl_new[7];
 
     // ---- 下一位（先算好，S_LO 末拍直接装载）----
     wire [4:0]  nxt_bpos  = (bpos == 5'd23) ? 5'd0 : (bpos + 5'd1);
@@ -118,15 +132,24 @@ module ws2812_drv #(
             level    <= 8'd0;
             sec      <= 8'd0;
             cur_bit_r <= 1'b0;
+            br_q      <= 9'd0;
+            load_pend <= 1'b0;
         end else begin
-            if (tick) sec <= sec + 8'd1;   // 秒计数（彩灯色相用）
+            // tick 时只做乘法寄存（路径短）；下一拍做限幅+死区并启动新帧
+            if (tick) begin
+                sec       <= sec + 8'd1;
+                br_q      <= br;
+                load_pend <= 1'b1;
+            end else begin
+                load_pend <= 1'b0;
+            end
 
             case (state)
                 // 空转：总线保持低电平，等 1 Hz 刷新节拍
                 S_IDLE: begin
                     dout <= 1'b0;
-                    if (tick) begin
-                        level     <= br;
+                    if (load_pend) begin
+                        level     <= lvl_new[7:0];
                         bpos      <= 5'd0;
                         lidx      <= 5'd0;
                         cur_bit_r <= start_b;

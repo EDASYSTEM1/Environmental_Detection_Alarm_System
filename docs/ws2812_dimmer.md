@@ -16,6 +16,15 @@
 - 灯带按 **25 颗**发（`N_LED=25`）；少于 25 颗多余数据自动忽略，多于 25 颗需改参数重出 bit。
 - 光强来自 `light_sensor` 真驱动（ADC081S021 查表得到 `lux`）；没有 ALS 时 lux=0 → 全亮。
 
+### 防闪烁（现场反馈"灯一直闪"后加的）
+
+- `BR_MAX=96`：把亮度峰值限到 96（≈38%），25 颗全白电流从 ~1.5 A 降到 ~0.55 A，
+  避免细杜邦线/小电源掉压到 3.5 V 以下导致 WS2812 掉电复位（整条闪）。
+- `BR_DEADBAND=8`：新亮度和当前亮度差 < 8 时不刷新，抑制 lux 抖动引起的每秒明暗跳变。
+- 上面 lux→亮度表是**映射值**；实际输出取 `min(映射值, BR_MAX)`。
+- 实现上把「限幅+死区」放在乘法结果 `br_q` 寄存后的**下一拍**做（`load_pend` 启动新帧），
+  否则乘法后串比较器/加法器会让 100 MHz 时序从 +0.96 ns 掉到 **-1.0 ns**。
+
 ## 演示/调试模式（顶层参数 `WS2812_DEMO`）
 
 `top/sys_top.v` 参数 `WS2812_DEMO`（默认 **0**）：
@@ -61,7 +70,7 @@
 ## 验证
 
 - Icarus：`scripts\sim_iverilog.bat` → 8/8 PASS。
-- Vivado 2026.1：WNS **+0.962 ns**、WHS **+0.102 ns**，`bitstream/top.bit` 已生成并入库。
+- Vivado 2026.1：WNS **+1.780 ns**、WHS **+0.045 ns**（防闪烁流水线版，2026-12-08 23:08 重出 bit），`bitstream/top.bit` 已生成并入库。
 - 上板：`PROGRAM_OK`；COM19 @115200 输出 `$ENV,T=+25.3,H=55.0,L=0046,A=2,S=03`（真 ALS 在采数）。
 
 > 本机 Vivado BASIC 授权无 xsim，功能仿真是 Icarus；QSPI Flash 烧不进去（老问题），掉电后重新跑 `tools\program_board.bat` 下载 `bitstream\top.bit` 即可。

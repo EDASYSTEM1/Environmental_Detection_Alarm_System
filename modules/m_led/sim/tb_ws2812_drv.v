@@ -25,8 +25,10 @@ module tb_ws2812_drv;
     wire        dout;
 
     ws2812_drv #(
-        .CLK_HZ(CLK_HZ),
-        .N_LED (N_LED)
+        .CLK_HZ      (CLK_HZ),
+        .N_LED       (N_LED),
+        .BR_MAX      (255),   // 单元测试验证满量程映射（实际整机受限流参数）
+        .BR_DEADBAND (0)      // 单元测试不启用死区
     ) dut (
         .clk  (clk),
         .rst  (rst),

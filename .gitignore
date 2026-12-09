@@ -1,0 +1,62 @@
+# Local Vivado projects, runs and generated IP products
+/work/
+/vivado_proj/
+/reports/
+/logs/
+.Xil/
+*.xpr
+*.runs/
+*.cache/
+*.gen/
+*.hw/
+*.sim/
+*.srcs/
+*.ip_user_files/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
+*.wcfg
+*.dcp
+*.ltx
+*.rpt
+*.backup.*
+usage_statistics_webtalk.*
+webtalk*
+fsm_encoding.os
+clockInfo.txt
+
+# Share only the board-tested JTAG image from bitstream/
+*.bit
+/bitstream/*
+!/bitstream/top.bit
+
+# Simulation outputs and captured frames
+/work_iverilog/
+xsim.dir/
+*.vvp
+*.vcd
+*.fst
+*.ppm
+xvlog.*
+xelab.*
+xsim.*
+/tools/wave/*.html
+/tools/wave/*.png
+/docs/接口协议_导出.docx
+
+# User-generated FAT32 payloads (ROM initializers under modules/ are source)
+/tf_card/AUDIO/
+/tf_card/IMAGES/
+/tf_card/LOGS/
+
+# Local Python and editor state
+__pycache__/
+*.py[cod]
+.venv/
+.vscode/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

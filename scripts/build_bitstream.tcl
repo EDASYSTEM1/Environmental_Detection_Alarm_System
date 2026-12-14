@@ -2,14 +2,14 @@
 #  scripts/build_bitstream.tcl —— 综合 + 实现 + 生成 bit/bin（全自动）
 #
 #  用法：
-#     E:\vivado\2026.1\Vivado\bin\vivado.bat -mode batch -source scripts\build_bitstream.tcl
+#     vivado -mode batch -source scripts/build_bitstream.tcl
 #  或者双击 scripts\build_bitstream.bat
 #
 #  前置：先跑过 scripts/create_project.tcl（工程不存在会报错退出）
 #
 #  产物：
 #     bitstream\top.bit   下载到 FPGA（JTAG，掉电丢失）
-#     bitstream\top.bin   给 QSPI Flash 用（本机烧不进去，见 README）
+#     bitstream\top.bin   QSPI Flash 镜像
 #     reports\utilization.rpt / timing_summary.rpt
 # ============================================================================
 
@@ -58,6 +58,7 @@ foreach f [lsort [glob -nocomplain [file join $root_dir common *.v]]] {
 }
 foreach d [lsort [glob -nocomplain -type d [file join $root_dir modules *]]] {
     set sync_src [concat $sync_src [collect_glob [file join $d rtl] *.v]]
+    set sync_src [concat $sync_src [collect_glob [file join $d rtl] *.vh]]
     set sync_src [concat $sync_src [collect_glob [file join $d rtl] *.mem]]
     set sync_src [concat $sync_src [collect_glob [file join $d assets] *.mem]]
 }
@@ -75,6 +76,9 @@ puts "INFO: incremental source sync complete (+$added_cnt new files)"
 # 把多线程钩子注入 synth_1 / impl_1 子进程（解决 launch_runs 子进程回退 2 线程问题）
 set_property STEPS.SYNTH_DESIGN.TCL.PRE $threads_hook [get_runs synth_1]
 set_property STEPS.INIT_DESIGN.TCL.PRE  $threads_hook [get_runs impl_1]
+# 布线后优化加湿百分比显示路径，下载前仍检查实际建立与保持裕量。
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]
 
 # ---------------------------------------------------------------------------
 # 顶层自检（关键！）
@@ -140,6 +144,10 @@ report_cdc -details       -file [file join $root_dir reports cdc.rpt]
 report_drc                -file [file join $root_dir reports drc.rpt]
 close_design
 
+if {![string is double -strict $wns] || ![string is double -strict $whs] || $wns < 0 || $whs < 0} {
+    error "Timing check failed (WNS=$wns, WHS=$whs). See reports/timing_summary.rpt."
+}
+
 # ---------------------------------------------------------------------------
 # 拷贝 bit + 生成 QSPI 镜像
 # ---------------------------------------------------------------------------
@@ -158,9 +166,15 @@ puts "INFO: found bitstream: $src_bit"
 file copy -force $src_bit [file join $bit_dir top.bit]
 puts "INFO: wrote $bit_dir/top.bit"
 
-write_cfgmem -force -format BIN -interface SPIx4 -size 16 \
-    -loadbit "up 0x00000000 $src_bit" \
-    [file join $bit_dir top.bin]
+# write_cfgmem splits its -loadbit string on spaces, even with Tcl list quoting.
+set previous_dir [pwd]
+cd $bit_dir
+try {
+    write_cfgmem -force -format BIN -interface SPIx4 -size 16 \
+        -loadbit {up 0x00000000 top.bit} top.bin
+} finally {
+    cd $previous_dir
+}
 puts "INFO: wrote $bit_dir/top.bin"
 
 puts "BUILD_DONE"

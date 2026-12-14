@@ -2,10 +2,6 @@
 """
 gen_pin_doc.py —— 从 xdc/sys_pins.xdc 自动生成 docs/引脚分配.md
 
-为什么这么做：
-    引脚表原来是手写的，和 xdc 两份维护，迟早对不上（之前就出现过编号重复、
-    JD 被塞进 VGA 那一节的问题）。现在**唯一事实来源就是 xdc**，文档自动生成。
-
 用法（仓库根目录）：
     python tools/gen_pin_doc.py
 """
@@ -19,19 +15,20 @@ OUT = os.path.join(ROOT, "docs", "引脚分配.md")
 
 # 端口前缀 → (小节标题, 说明)
 GROUPS = OrderedDict([
-    ("系统", ("一、系统（时钟 / 复位）", "全系统只有一个时钟源，复位低有效。")),
-    ("拨码开关", ("二、拨码开关 `SW[15:0]`", "阈值设定用，含义见 `接口协议.md` 第五节。")),
+    ("系统", ("一、系统（时钟 / 复位）", "板载 100 MHz 时钟，CPU_RESETN 低有效。")),
+    ("拨码开关", ("二、拨码开关 `SW[15:0]`", "配置蜂鸣、显示和真实/测试模式，并在 TEST 下注入数据。各位含义见[板级操作](接口协议.md)。")),
     ("按键", ("三、按键 `BTN[4:0]`", "已过 `common/debounce.v` 的 10 ms 消抖。")),
-    ("LED", ("四、LED `LED[15:0]`", "`LED[3:0]`=报警等级，`LED[7:4]`=报警来源，`LED[8]`=蜂鸣器在响。")),
+    ("LED", ("四、LED `LED[15:0]`", "`LED[3:0]`=报警等级，`LED[7:4]`=报警来源，`LED[8]`=持续报警灯（等级 ≥2、蜂鸣允许且未全局静音时常亮），`LED[15:9]` 显示存储状态。")),
     ("数码管", ("五、8 位数码管（段选 `SEG` / 位选 `AN`）", "共阳极，段选与位选都是**低有效**，AN0 = 最右一位。")),
-    ("JA (OLED)", ("六、Pmod JA —— Pmod OLED（SPI）", "128×32 单色 OLED（SSD1306），v2 起已上板验证。")),
-    ("JB (HYGRO)", ("七、Pmod JB —— Pmod HYGRO 温湿度（6 针 I2C）", "板载 SHTC3，7 位地址 0x70。")),
+    ("JA (OLED)", ("六、Pmod JA —— Pmod OLED（SPI）", "128×32 单色 OLED（SSD1306）。")),
+    ("JB (HYGRO)", ("七、Pmod JB —— Pmod HYGRO 温湿度（6 针 I2C）", "HDC1080 的 I2C 7 位地址为 0x40。")),
     ("JC (ALS)", ("八、Pmod JC —— Pmod ALS 光照（6 针 SPI）", "板载 ADC081S021（8 位），SCLK 上限 4 MHz。")),
-    ("JD (蜂鸣器)", ("九、Pmod JD（丝印 JXADC）—— 自制蜂鸣器模块", "只用了 1 根信号线，其余引脚留空备用。")),
-    ("VGA", ("十、VGA（板载接口，12 位色）", "R/G/B 各 4 位；HS/VS 负极性同步。")),
+    ("JD", ("九、Pmod JD（WS2812B、风扇 H 桥、继电器与蜂鸣器）", "按板上 JD 的 1 脚和 7 脚标记定位。")),
+    ("VGA", ("十、VGA（板载接口，12 位色）", "720p，R/G/B 各 4 位，行同步和场同步均为正极性。")),
     ("串口", ("十一、板载 USB-UART（串口上报）", "和 JTAG 共用一根 USB 线，115200 8N1。")),
+    ("音频", ("十二、板载音频", "AUD_PWM 是音频输出，AUD_SD 控制板载音频放大器。")),
+    ("microSD", ("十三、板载 microSD", "卡槽使用 SPI 模式，SD_CD 低电平表示已插卡。")),
 ])
-
 
 
 # 需要额外解释的组（模块引脚号 ↔ FPGA 引脚，这部分 xdc 里没有，手写）
@@ -82,21 +79,23 @@ EXTRA = {
         "| 6 | VCC 3.3 V | — |",
         "",
     ],
-    "JD (蜂鸣器)": [
-        "**模块引脚 ↔ 信号**（JXADC 的 8 根信号在芯片里是 `XA_N/XA_P[1..4]`，bank 15）：",
+    "JD": [
+        "按此处的实物观察方向，右端标有 1 的一排从左到右为 JD6（3.3 V）、JD5（GND）、JD4（WS2812B DIN）、JD3（H 桥 IN1）、JD2（H 桥 IN2）、JD1（继电器 IN）。下排最右侧 JD7（H2）接有源蜂鸣器的控制信号，与上排继电器同列。",
         "",
-        "| 板口脚 | FPGA 引脚 | 用途 |",
-        "|---|---|---|",
-        "| **1** | **A14** | `BUZZ` 蜂鸣器信号 |",
-        "| 2 | A13 | 留空 |",
-        "| 3 | A16 | 留空 |",
-        "| 4 | A15 | 留空 |",
-        "| 7 / 8 / 9 / 10 | B17 / B16 / A18 / B18 | 留空 |",
-        "| 5 / 11 | GND | — |",
-        "| 6 / 12 | VCC 3.3 V | — |",
+        "| JD 物理脚号 | FPGA 引脚或用途 | JD 物理脚号 | FPGA 引脚或用途 |",
+        "|---|---|---|---|",
+        "| 1 | H4 | 7 | H2 |",
+        "| 2 | H1 | 8 | G4 |",
+        "| 3 | G1 | 9 | G2 |",
+        "| 4 | G3 | 10 | F3 |",
+        "| 5 | GND | 11 | GND |",
+        "| 6 | 3.3 V | 12 | 3.3 V |",
         "",
-        "> 自家模块如果信号不在 1 脚，改 xdc 里 `BUZZ` 那一行的 `PACKAGE_PIN` 即可，重新跑本脚本。",
-        "> 接前用万用表/丝印确认 1 脚，插反会把信号对到 GND（不烧，但不响）。",
+        "JD4（G3）接灯带第一颗的 DIN。外部 5 V 电源与开发板共地。开启总自动联动后，AUTO 在弱光时显示全亮白光，正常光照时显示半亮白光，强光时熄灭。温湿度越限时优先显示报警颜色。两者同时越限时从温度色开始，每秒切换一次。手动 ON 显示全亮白光，OFF 熄灯。[颜色对照与测试](ws2812_dimmer.md)",
+        "",
+        "JD1（H4）接加湿器继电器 IN。`HUMID_RELAY_N` 低电平吸合，高电平释放，复位时输出高电平。在 CONFIG 页选择加湿器，用中央键切换 `AUTO → ON → OFF`。自动联动开启时，湿度低于下限触发加湿。",
+        "",
+        "在 VGA 的 CONFIG 页选中风扇，用中央键依次切换 `AUTO → FWD → OFF → REV`。自动联动触发时正转。H 桥输入按 `FAN_IN1/FAN_IN2` 排列，正转为 `10`、反转为 `01`、停止为 `00`。控制器在换向前保持 `00` 至少 250 ms。TEST 模式注入的光照和温湿度也会驱动实际补光灯、风扇和加湿器继电器。",
         "",
     ],
 }
@@ -118,10 +117,14 @@ def classify(port):
         return "JB (HYGRO)"
     if port.startswith("ALS_"):
         return "JC (ALS)"
-    if port == "BUZZ":
-        return "JD (蜂鸣器)"
+    if port in ("BUZZ", "WS2812_DIN", "FAN_IN1", "FAN_IN2", "HUMID_RELAY_N"):
+        return "JD"
     if port.startswith("VGA_"):
         return "VGA"
+    if port.startswith("AUD_"):
+        return "音频"
+    if port.startswith("SD_"):
+        return "microSD"
     if port.startswith("UART_"):
         return "串口"
     return None
@@ -183,17 +186,7 @@ def main():
     L = []
     L.append("# 引脚分配表（Nexys A7-100T / XC7A100T-1CSG324C）")
     L.append("")
-    L.append("> **本文件由 `tools/gen_pin_doc.py` 从 `xdc/sys_pins.xdc` 自动生成，不要手改。**")
-    L.append("> 引脚唯一事实来源是 xdc；要改引脚，改 xdc 后重新跑一次脚本。")
-    L.append("> 最后生成：2026-11-25　版本：v2.0（结构化重排 + 自动生成）")
-    L.append("")
-    L.append("| 版本 | 日期 | 变更 |")
-    L.append("|---|---|---|")
-    L.append("| v1.0 | 2026-11-25 | 初版手写引脚表 |")
-    L.append("| v1.1 | 2026-11-25 | 补 Pmod 接线说明、订正 HYGRO/ALS 引脚 |")
-    L.append("| v2.0 | 2026-11-25 | 改为从 xdc 自动生成；修掉编号重复、JD 归位 |")
-    L.append("")
-    L.append("---")
+    L.append("下表由[引脚约束](../xdc/sys_pins.xdc)生成。修改约束后，可在工程根目录运行 `python tools/gen_pin_doc.py` 更新表格。")
     L.append("")
 
     for key, (title, note) in GROUPS.items():
@@ -258,49 +251,9 @@ def main():
             L.append(f"- `{p}` → {pin} ({std})")
         L.append("")
 
-    L.append("---")
+    L.append("## 十四、板载 DDR2")
     L.append("")
-    L.append("## 十二、Pmod 接线说明（给成员B）")
-    L.append("")
-    L.append("**不需要额外买线**：Pmod HYGRO 和 Pmod ALS 出厂各带一根 **6 针 Pmod 排线**，")
-    L.append("一头插模块、一头插板子 JB / JC 口（12 针排针的 **1~6 脚**，也就是上排）。")
-    L.append("")
-    L.append("| 模块 | 实际用到的线 | 说明 |")
-    L.append("|---|---|---|")
-    L.append("| Pmod HYGRO | **4 根**：SCL、SDA、GND、VCC | I2C，pin1/pin2 是 NC，模块自带 SCL/SDA 上拉 |")
-    L.append("| Pmod ALS | **5 根**：~CS、MISO、SCLK、GND、VCC | SPI，pin2 是 NC |")
-    L.append("")
-    L.append("两个模块都由板子 Pmod 口直接供 **3.3 V**，不需要外接电源。")
-    L.append("")
-    L.append("**用杜邦线代替时的注意事项**：")
-    L.append("")
-    L.append("- 线尽量短（≤15 cm）：I2C 100 kHz、SPI 1 MHz 在 15 cm 内都稳；")
-    L.append("- **VCC / GND 千万别接反**（会烧模块），接前用万用表量板子 Pmod 口第 6 脚是不是 3.3 V；")
-    L.append("- 只能接 **3.3 V**：Nexys A7 的 Pmod 口没有 5 V；")
-    L.append("- **断电插拔**。")
-    L.append("")
-    L.append("**接线后自检顺序**：")
-    L.append("")
-    L.append("1. 量模块 VCC-GND = 3.3 V，不是就别往下走；")
-    L.append("2. 量 HYGRO 的 SCL 静态为高（I2C 空闲为高），高说明上拉正常；")
-    L.append("3. 上板后看串口 `S=`：`03` 两路正常，`01`/`02` 另一路通信失败。")
-    L.append("")
-    L.append("## 十三、引脚变更流程")
-    L.append("")
-    L.append("1. 只改 `xdc/sys_pins.xdc`，**不改代码里的端口名**；")
-    L.append("2. 改完重新跑一次 `tools/gen_pin_doc.py`，让本文件同步；")
-    L.append("3. 由组长跑一次 `scripts/build_bitstream.bat`，确认 WNS > 0 且 DRC 0 error；")
-    L.append("4. 涉及新模块的引脚，同时更新 `docs/接口协议.md`。")
-    L.append("")
-    L.append("## 十四、板载其他资源（本工程未使用，留档备查）")
-    L.append("")
-    L.append("| 资源 | 说明 |")
-    L.append("|---|---|")
-    L.append("| 板载音频口 `AUD_PWM` / `AUD_SD` | A11 / D12；蜂鸣器已改接 Pmod JD，这两个空着 |")
-    L.append("| 以太网 PHY | 10/100 MII，`eth_*` |")
-    L.append("| USB HID Host / microSD / QSPI Flash | S25FL128S 16 MiB（本机烧不进去） |")
-    L.append("| 板载温度传感器 | ADT7420（I2C，与 Pmod 无关） |")
-    L.append("| 完整官方引脚模板 | `v2_oled_time_display/constr/Nexys-A7-100T-Master-full.xdc` |")
+    L.append("DDR2 的引脚和存储器型号由 [MIG 配置](../scripts/mig_ddr2.prj)指定。")
     L.append("")
 
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:

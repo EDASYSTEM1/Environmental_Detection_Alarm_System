@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 tools/gen_tf_scenes.py
-Generate 12 native 1128x568 24-bit uncompressed Windows BMP static master
+Generate 16 native 1128x568 24-bit uncompressed Windows BMP static master
 backgrounds for the Nexys A7-100T DDR2 + microSD (TF) card
-(`tf_card/IMAGES/B{1,2}_{DAY,NGT,HOT,CLD,WET,DRY}.BMP`), or convert any custom
+(`tf_card/IMAGES/B{1,2}_{DAY,NGT,HOT,CLD,WET,DRY,CDR,HDR}.BMP`), or convert any custom
 PNG/BMP image into exact 1128x568 24-bit BMP format.
 
-Scheme A (12 slots x 1.25 MiB = 15 MiB / 128 MiB DDR2):
+Scheme A (16 slots x 1.25 MiB = 20 MiB / 128 MiB DDR2):
   All dynamic elements (clouds, wind turbine blades, chimney smoke, lighthouse
   beam, seagulls, sailboat, underwater fish, ocean waves/ripples, fireflies,
   bio-spores, rain/lightning, snow/frost, mist, fan airflow, Doom fire, hazard
@@ -20,7 +20,6 @@ import json
 import math
 import pathlib
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -30,9 +29,6 @@ import zlib
 IMG_W = 1128
 IMG_H = 568
 
-DEFAULT_HTML = pathlib.Path(
-    r"c:\Users\15008\.gemini\antigravity\brain\c1cf6e0d-1793-498f-b7e3-a43c60cc9fe5\vga_ui_3page_720p.html"
-)
 DEFAULT_EDGE = pathlib.Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_OUT_DIR = PROJECT_ROOT / "tf_card" / "IMAGES"
@@ -148,7 +144,7 @@ def write_bmp24(path: pathlib.Path, w: int, h: int, rgb: bytearray, top_down: bo
     pix_bytes = row_stride * h
     file_size = 54 + pix_bytes
     header = struct.pack(
-        "<2sIHHI IIIHHIIIIII",
+        "<2sIHHIIiiHHIIiiII",
         b"BM", file_size, 0, 0, 54,
         40, w, (-h if top_down else h), 1, 24, 0, pix_bytes, 2835, 2835, 0, 0,
     )
@@ -547,13 +543,6 @@ def generate_from_html(html_path: pathlib.Path, out_dir: pathlib.Path, edge_path
     raw_html = html_path.read_text(encoding="utf-8")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clean up obsolete 92-frame subdirectories (IMAGES/B1_DAY/, ..., IMAGES/B2_DRY/)
-    for name in SCENE_NAMES:
-        old_sub = out_dir / name
-        if old_sub.is_dir():
-            shutil.rmtree(old_sub)
-            print(f"  [CLEAN] Removed obsolete multi-frame dir: {old_sub}")
-
     batches = [
         ["B1_DAY", "B1_NGT", "B1_HOT", "B1_CLD", "B1_WET", "B1_DRY", "B1_CDR", "B1_HDR"],
         ["B2_DAY", "B2_NGT", "B2_HOT", "B2_CLD", "B2_WET", "B2_DRY", "B2_CDR", "B2_HDR"],
@@ -608,10 +597,11 @@ def convert_single_image(src: pathlib.Path, dst: pathlib.Path, top_down: bool = 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--html", type=pathlib.Path, default=DEFAULT_HTML, help="Reference 720p HTML file")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--html", type=pathlib.Path, help="Reference 720p HTML file")
     ap.add_argument("--edge", type=pathlib.Path, default=DEFAULT_EDGE, help="Path to msedge.exe")
     ap.add_argument("--out-dir", type=pathlib.Path, default=DEFAULT_OUT_DIR, help="Output directory for IMAGES/*.BMP")
-    ap.add_argument("--convert", type=pathlib.Path, default=None, help="Convert a single custom PNG/BMP image to 1128x568 BMP")
+    source.add_argument("--convert", type=pathlib.Path, default=None, help="Convert a single custom PNG/BMP image to 1128x568 BMP")
     ap.add_argument("--out", type=pathlib.Path, default=None, help="Output BMP path for --convert")
     ap.add_argument("--top-down", action="store_true", help="Write negative-height top-down BMP")
     args = ap.parse_args()
@@ -621,7 +611,7 @@ def main():
             ap.error("--convert requires --out <output.bmp>")
         convert_single_image(args.convert, args.out, top_down=args.top_down)
     else:
-        print(f"Exporting 12 static master BMPs ({IMG_W}x{IMG_H} 24-bit) from {args.html} -> {args.out_dir}")
+        print(f"Exporting {len(SCENE_NAMES)} static master BMPs ({IMG_W}x{IMG_H} 24-bit) from {args.html} -> {args.out_dir}")
         generate_from_html(args.html, args.out_dir, args.edge, top_down=args.top_down)
 
 

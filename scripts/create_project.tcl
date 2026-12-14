@@ -29,6 +29,8 @@ puts "INFO: project  = $proj_dir"
 
 source [file join $script_dir vivado_max_threads.tcl]
 create_project -force sys_proj $proj_dir -part xc7a100tcsg324-1
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveExplore [get_runs impl_1]
 
 # ---------------------------------------------------------------------------
 # MIG 7-Series DDR2 IP（Nexys A7-100T 板载 128 MiB MT47H64M16HR-25E, Native 128-bit UI）
@@ -56,6 +58,7 @@ foreach f [lsort [glob -nocomplain [file join $root_dir common *.v]]] {
 }
 foreach d [lsort [glob -nocomplain -type d [file join $root_dir modules *]]] {
     set rtl_files [concat $rtl_files [collect_glob [file join $d rtl] *.v]]
+    set rtl_files [concat $rtl_files [collect_glob [file join $d rtl] *.vh]]
 }
 if {[llength $rtl_files] == 0} {
     puts "ERROR: no RTL found under top/ or common/ or modules/*/rtl/"
@@ -124,8 +127,10 @@ update_compile_order -fileset sources_1
 
 if {[llength $tb_files] > 0} {
     set_property top sys_tb [get_filesets sim_1]
+    set_property xsim.simulate.runtime all [get_filesets sim_1]
     update_compile_order -fileset sim_1
 }
 
 puts "INFO: project created: $proj_dir/sys_proj.xpr"
 puts "INFO: 打开工程：双击 work\\sys_proj\\sys_proj.xpr"
+puts "PROJECT_CREATED"

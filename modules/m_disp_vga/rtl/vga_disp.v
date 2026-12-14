@@ -11,7 +11,8 @@
 `default_nettype none
 
 module vga_disp #(
-    parameter integer HIST_SAMPLE_FRAMES = 30
+    parameter integer HIST_SAMPLE_FRAMES = 30,
+    parameter integer STRIP_MAX = 96
 ) (
     input  wire               clk,
     input  wire               rst,
@@ -57,6 +58,12 @@ module vga_disp #(
     output wire               cfg_test_mode,
     output wire        [1:0]  cfg_audio_mode,
     output wire               home_box_id_out,
+    output wire               strip_enable,
+    output wire               strip_force_on,
+    input  wire        [7:0]  strip_level,
+    output wire               fan_request,
+    output wire               fan_reverse,
+    output wire               humid_request,
 
     output reg         [3:0]  vga_r,
     output reg         [3:0]  vga_g,
@@ -138,15 +145,19 @@ module vga_disp #(
     wire [11:0] fan_rpm_sys;
     wire [2:0]  led_reason_sys, fan_reason_sys, humid_reason_sys;
 
-    vga_actuator_ctrl u_actuator_ctrl (
+    assign strip_force_on = (led_mode_sys == 2'd1);
+    assign strip_enable   = strip_force_on || ((led_mode_sys == 2'd0) && auto_react_master_sys);
+    assign fan_request   = fan_on_sys;
+    assign humid_request = humid_on_sys;
+
+    vga_actuator_ctrl #(.STRIP_MAX(STRIP_MAX)) u_actuator_ctrl (
         .clk               (clk),
         .rst               (rst),
         .temp_x10          (temp_x10),
         .humi_x10          (humi_x10),
-        .lux               (lux),
+        .strip_level       (strip_level),
         .t_max_x10         (t_max_x10),
         .h_min_x10         (h_min_x10),
-        .l_min             (l_min),
         .alarm_detail      (alarm_detail),
         .fault_detail      (eff_fault_detail),
         .auto_react_master (auto_react_master_sys),
@@ -157,6 +168,7 @@ module vga_disp #(
         .led_pct           (led_pct_sys),
         .led_reason        (led_reason_sys),
         .fan_on            (fan_on_sys),
+        .fan_reverse       (fan_reverse),
         .fan_rpm           (fan_rpm_sys),
         .fan_reason        (fan_reason_sys),
         .humid_on          (humid_on_sys),

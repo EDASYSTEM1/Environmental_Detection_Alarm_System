@@ -57,7 +57,7 @@ module alarm_ctrl #(
     output reg         [5:0]  alarm_detail,      // {l_low, l_high, h_low, h_high, t_low, t_high}
     output reg         [2:0]  fault_detail,      // {ls_fault, humi_fault, temp_fault}
     output reg         [15:0] led,
-    output wire               buzz               // 到 Pmod JD（H4）
+    output wire               buzz               // 外部蜂鸣器（JD7 / H2）
 );
 
     // ---------------- 三路独立传感器可用性 ----------------

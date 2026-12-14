@@ -97,6 +97,20 @@ module tb_vga_disp;
         .ddr2_odt        (ddr2_odt)
     );
 
+    wire strip_enable, strip_force_on;
+    wire [7:0] strip_level;
+    reg [11:0] strip_clock = 0;
+    always @(posedge clk)
+        strip_clock <= strip_clock + 1'b1;
+    ws2812_drv #(.CLK_HZ(10_000_000), .N_LED(1)) u_strip (
+        .clk(clk), .rst(rst), .tick(strip_clock == 0),
+        .alarm_detail({alarm_detail[5:4], alarm_detail[3:2] & {2{!eff_fault_detail[1]}},
+                       alarm_detail[1:0] & {2{!eff_fault_detail[0]}}}),
+        .lux_valid(sensor_status[1] && !eff_fault_detail[2]),
+        .enable_light(strip_enable), .force_on(strip_force_on),
+        .applied_level(strip_level), .dout()
+    );
+
     vga_disp #(
         .HIST_SAMPLE_FRAMES (1)
     ) dut (
@@ -109,6 +123,9 @@ module tb_vga_disp;
         .alarm_src       (alarm_src),
         .alarm_detail    (alarm_detail),
         .sensor_status   (sensor_status),
+        .strip_level     (strip_level),
+        .strip_enable    (strip_enable),
+        .strip_force_on  (strip_force_on),
         .sw              (sw),
         .btn             (btn),
         .ddr_scene_ready  (ddr_scene_ready),
@@ -1032,11 +1049,11 @@ module tb_vga_disp;
             @(negedge clk);
             temp_x10 = 16'sd365; humi_x10 = 16'd220; lux = 16'd0;
             alarm_level = 4'd3; alarm_src = 4'b1011; alarm_detail = 6'b101001; // l_low + h_low + t_high
-            eff_fault_detail = 3'b100; // 仅光照离线 -> LED 保持待机, FAN/HUMID 正常联动
+            eff_fault_detail = 3'b100; // 光照离线，灯带仍显示温湿度报警，风扇与加湿器继续联动。
             for (fi = 0; fi < 2; fi = fi + 1) begin wait (dut.frame_start == 1'b1); @(negedge dut.pix_clk); end
             scan_frame_and_optionally_dump("s10_05_config_zh_lux_off.ppm", dump_ppm,
                 frame_lines, vs_high_lines, blank_nonzero, topbar_nonzero, body_nonzero);
-            check("S10_05 config ZH lux-off ok", blank_nonzero == 0 && !dut.p_led_on && dut.p_fan_on && dut.p_humid_on);
+            check("S10_05 config ZH lux-off ok", blank_nonzero == 0 && dut.p_led_on && dut.p_fan_on && dut.p_humid_on);
 
             // 6) 04 TEST 中文 (验证右侧声学面板报警等级 L2 越限 + 节拍#5 四急)
             @(negedge clk);

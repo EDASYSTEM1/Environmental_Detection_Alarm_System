@@ -206,6 +206,7 @@ module vga_render_config (
     reg        r_focus;
     reg [11:0] v_col;
     reg [1:0]  mode_sel;
+    reg        fan_direction_badge;
     reg signed [8:0] fdx, fdy;
     reg [7:0]  fax, fay, fmax, fmin, r_oct;
     reg        hit_blade;
@@ -230,6 +231,7 @@ module vga_render_config (
         dm12      = 8'd0;
 
         in_row = 1'b0; row_idx = 4'd0; ry = 10'd92; dy = 10'd0; dx = 11'd0; cpos = 6'd0;
+        fan_direction_badge = 1'b0;
         r_focus = 1'b0; v_col = c_ok; mode_sel = 2'd0;
         fdx = 9'sd0; fdy = 9'sd0; fax = 8'd0; fay = 8'd0; fmax = 8'd0; fmin = 8'd0; r_oct = 8'd0; hit_blade = 1'b0;
         bar_i = 4'd0; bar_h = 6'd6; sum_i = 2'd0;
@@ -302,12 +304,13 @@ module vga_render_config (
             if (in_row) begin
                 dy      = y - ry;
                 r_focus = (setting_cursor == row_idx);
+                fan_direction_badge = (row_idx == 4'd2) && fan_mode[0]; // FWD / REV in both languages
 
                 // 右侧值徽标颜色
                 case (row_idx)
                     4'd0:  v_col = auto_react_master ? c_ok : c_warn;
                     4'd1:  v_col = (led_mode == 2'd0) ? c_lo : (led_mode == 2'd1) ? c_ch_lux : c_dim_txt;
-                    4'd2:  v_col = (fan_mode == 2'd0) ? c_lo : (fan_mode == 2'd1) ? c_ok     : c_dim_txt;
+                    4'd2:  v_col = (fan_mode == 2'd0) ? c_lo : fan_mode[0] ? c_ok : c_dim_txt;
                     4'd3:  v_col = (humid_mode == 2'd0) ? c_lo : (humid_mode == 2'd1) ? c_ok : c_dim_txt;
                     4'd4:  v_col = buzz_en ? c_ok : c_dim_txt;
                     4'd5:  v_col = global_mute ? c_warn : c_ok;
@@ -457,7 +460,7 @@ module vga_render_config (
                             bg_w = v_col;
                         end else begin
                             bg_w = c_badge_bg;
-                            if (lang_zh && (dy >= 10'd17) && (dy < 10'd33) && (dx >= 11'd40) && (dx < 11'd104)) begin
+                            if (lang_zh && !fan_direction_badge && (dy >= 10'd17) && (dy < 10'd33) && (dx >= 11'd40) && (dx < 11'd104)) begin
                                 fcol_w    = (dx - 11'd40) & 4'd15;
                                 zh_row_w  = dy - 10'd17;
                                 txt_en_w  = 1'b1;
@@ -487,7 +490,7 @@ module vga_render_config (
                                     4'd9: case (cpos[1:0]) 2'd1: zh_w=lang_zh?ZH_ZHONG:ZH_YING2; 2'd2: zh_w=ZH_WEN; default: zh_w=ZH_NONE; endcase
                                     default: case (cpos[1:0]) 2'd1: zh_w=test_mode?ZH_KAI:ZH_GUAN; 2'd2: zh_w=test_mode?ZH_QI:ZH_BI; default: zh_w=ZH_NONE; endcase
                                 endcase
-                            end else if (!lang_zh && (dy >= 10'd19) && (dy < 10'd31) && (dx >= 11'd44) && (dx < 11'd100)) begin
+                            end else if ((!lang_zh || fan_direction_badge) && (dy >= 10'd19) && (dy < 10'd31) && (dx >= 11'd44) && (dx < 11'd100)) begin
                                 cpos      = (dx - 11'd44) >> 3;
                                 fcol_w    = {1'b0, ((dx - 11'd44) & 3'd7)};
                                 frow_w    = dy - 10'd19;
@@ -501,7 +504,14 @@ module vga_render_config (
                                     end
                                     4'd1, 4'd2, 4'd3: begin
                                         mode_sel = (row_idx == 4'd1) ? led_mode : (row_idx == 4'd2) ? fan_mode : humid_mode;
-                                        if (mode_sel == 2'd0) begin
+                                        if (fan_direction_badge) begin
+                                            case (cpos[2:0])
+                                                3'd2: ch_w = fan_mode[1] ? "R" : "F";
+                                                3'd3: ch_w = fan_mode[1] ? "E" : "W";
+                                                3'd4: ch_w = fan_mode[1] ? "V" : "D";
+                                                default: ch_w = " ";
+                                            endcase
+                                        end else if (mode_sel == 2'd0) begin
                                             case (cpos[2:0]) 3'd1: ch_w="A"; 3'd2: ch_w="U"; 3'd3: ch_w="T"; 3'd4: ch_w="O"; default: ch_w=" "; endcase
                                         end else if (mode_sel == 2'd1) begin
                                             case (cpos[2:0]) 3'd2: ch_w="O"; 3'd3: ch_w="N"; default: ch_w=" "; endcase
@@ -612,12 +622,12 @@ module vga_render_config (
                     end
                     // 原因行
                     else if (lang_zh && (dy >= 10'd224) && (dy < 10'd240) &&
-                             (((led_reason == 3'd1 || led_reason == 3'd2 || led_reason == 3'd3) && (dx >= 11'd46) && (dx < 11'd142)) ||
+                             (((led_reason != 3'd0 && led_reason != 3'd4 && led_reason != 3'd7) && (dx >= 11'd46) && (dx < 11'd142)) ||
                               ((led_reason == 3'd4) && (dx >= 11'd54) && (dx < 11'd134)) ||
-                              ((led_reason == 3'd0 || led_reason >= 3'd5) && (dx >= 11'd70) && (dx < 11'd118)))) begin
+                              ((led_reason == 3'd0 || led_reason == 3'd7) && (dx >= 11'd70) && (dx < 11'd118)))) begin
                         if (led_reason == 3'd4) begin
                             cpos = (dx - 11'd54) >> 4; fcol_w = (dx - 11'd54) & 4'd15;
-                        end else if (led_reason == 3'd0 || led_reason >= 3'd5) begin
+                        end else if (led_reason == 3'd0 || led_reason == 3'd7) begin
                             cpos = (dx - 11'd70) >> 4; fcol_w = (dx - 11'd70) & 4'd15;
                         end else begin
                             cpos = (dx - 11'd46) >> 4; fcol_w = (dx - 11'd46) & 4'd15;
@@ -628,6 +638,8 @@ module vga_render_config (
                             3'd2: case (cpos[2:0]) 3'd0: zh_w=ZH_DI; 3'd1: zh_w=ZH_GUANG; 3'd2: zh_w=ZH_ZI; 3'd3: zh_w=ZH_DONG; 3'd4: zh_w=ZH_BU; 3'd5: zh_w=ZH_GUANG; default: zh_w=ZH_NONE; endcase
                             3'd3: case (cpos[2:0]) 3'd0: zh_w=ZH_GUO; 3'd1: zh_w=ZH_LIANG; 3'd2: zh_w=ZH_ZI; 3'd3: zh_w=ZH_DONG; 3'd4: zh_w=ZH_GUAN; 3'd5: zh_w=ZH_BI; default: zh_w=ZH_NONE; endcase
                             3'd4: case (cpos[2:0]) 3'd0: zh_w=ZH_GONG; 3'd1: zh_w=ZH_NENG; 3'd2: zh_w=ZH_YI2; 3'd3: zh_w=ZH_JIN2; 3'd4: zh_w=ZH_YONG; default: zh_w=ZH_NONE; endcase
+                            3'd5: case (cpos[2:0]) 3'd0: zh_w=ZH_ZHENG; 3'd1: zh_w=ZH_CHANG; 3'd2: zh_w=ZH_ZI; 3'd3: zh_w=ZH_DONG; 3'd4: zh_w=ZH_BU; 3'd5: zh_w=ZH_GUANG; default: zh_w=ZH_NONE; endcase
+                            3'd6: case (cpos[2:0]) 3'd0: zh_w=ZH_WEN2; 3'd1: zh_w=ZH_SHI3; 3'd2: zh_w=ZH_YUE; 3'd3: zh_w=ZH_XIAN2; 3'd4: zh_w=ZH_BAO; 3'd5: zh_w=ZH_JING3; default: zh_w=ZH_NONE; endcase
                             default: case (cpos[2:0]) 3'd0: zh_w=ZH_DENG3; 3'd1: zh_w=ZH_JI4; 3'd2: zh_w=ZH_ZHONG; default: zh_w=ZH_NONE; endcase
                         endcase
                     end else if (!lang_zh && (dy >= 10'd226) && (dy < 10'd238) && (dx >= 11'd26) && (dx < 11'd162)) begin
@@ -638,6 +650,8 @@ module vga_render_config (
                             3'd2: case (cpos[3:0]) 4'd2: ch_w="A"; 4'd3: ch_w="U"; 4'd4: ch_w="T"; 4'd5: ch_w="O"; 4'd6: ch_w=" "; 4'd7: ch_w="L"; 4'd8: ch_w="O"; 4'd9: ch_w="W"; 4'd10: ch_w=" "; 4'd11: ch_w="L"; 4'd12: ch_w="U"; 4'd13: ch_w="X"; default: ch_w=" "; endcase
                             3'd3: case (cpos[3:0]) 4'd2: ch_w="O"; 4'd3: ch_w="V"; 4'd4: ch_w="E"; 4'd5: ch_w="R"; 4'd6: ch_w="-"; 4'd7: ch_w="L"; 4'd8: ch_w="U"; 4'd9: ch_w="X"; 4'd10: ch_w=" "; 4'd11: ch_w="O"; 4'd12: ch_w="F"; 4'd13: ch_w="F"; default: ch_w=" "; endcase
                             3'd4: case (cpos[3:0]) 4'd4: ch_w="D"; 4'd5: ch_w="I"; 4'd6: ch_w="S"; 4'd7: ch_w="A"; 4'd8: ch_w="B"; 4'd9: ch_w="L"; 4'd10: ch_w="E"; 4'd11: ch_w="D"; default: ch_w=" "; endcase
+                            3'd5: case (cpos[3:0]) 4'd2: ch_w="N"; 4'd3: ch_w="O"; 4'd4: ch_w="R"; 4'd5: ch_w="M"; 4'd6: ch_w="A"; 4'd7: ch_w="L"; 4'd9: ch_w="L"; 4'd10: ch_w="I"; 4'd11: ch_w="G"; 4'd12: ch_w="H"; 4'd13: ch_w="T"; default: ch_w=" "; endcase
+                            3'd6: case (cpos[3:0]) 4'd1: ch_w="T"; 4'd2: ch_w="E"; 4'd3: ch_w="M"; 4'd4: ch_w="P"; 4'd5: ch_w="/"; 4'd6: ch_w="H"; 4'd7: ch_w="U"; 4'd8: ch_w="M"; 4'd10: ch_w="A"; 4'd11: ch_w="L"; 4'd12: ch_w="A"; 4'd13: ch_w="R"; 4'd14: ch_w="M"; default: ch_w=" "; endcase
                             default: case (cpos[3:0]) 4'd5: ch_w="S"; 4'd6: ch_w="T"; 4'd7: ch_w="A"; 4'd8: ch_w="N"; 4'd9: ch_w="D"; 4'd10: ch_w="B"; 4'd11: ch_w="Y"; default: ch_w=" "; endcase
                         endcase
                     end

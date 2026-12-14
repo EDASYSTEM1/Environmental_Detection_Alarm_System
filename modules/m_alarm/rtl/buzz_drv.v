@@ -1,5 +1,5 @@
 // ============================================================================
-//  modules/m_alarm/rtl/buzz_drv.v —— Pmod JD 有源/无源蜂鸣器语义节拍引擎
+//  modules/m_alarm/rtl/buzz_drv.v —— 有源/无源蜂鸣器语义节拍引擎
 //
 //  阶段 9A 重构：
 //    - 支持 10 种语义节奏型（PAT_NONE .. PAT_NEAR），基于 1 kHz (1 ms) 节拍驱动；
@@ -21,7 +21,7 @@ module buzz_drv #(
     input  wire [3:0] pattern_id,    // 0..9 语义节奏编号
     output reg        done,          // 单轮节奏播完脉冲（1 拍）
     output wire       buzz_active,   // 当前是否处于发声拍（供 LED[8]）
-    output reg        buzz           // 到 Pmod JD（H4）
+    output reg        buzz           // 外部蜂鸣器（JD7 / H2）
 );
 
     // 节奏编号定义（与 alarm_audio_sched / vga_render_test 保持一致）

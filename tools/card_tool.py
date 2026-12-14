@@ -2,7 +2,7 @@
 """
 tools/card_tool.py
 Prepare a FAT32 microSD (TF) card with validated 1128x568 24-bit BMP static
-master scenes from `tf_card/IMAGES/B{1,2}_{DAY,NGT,HOT,CLD,WET,DRY}.BMP`,
+master scenes from `tf_card/IMAGES/B{1,2}_{DAY,NGT,HOT,CLD,WET,DRY,CDR,HDR}.BMP`,
 validate user-edited BMPs on PC, or export optional `LOGS/ENVLOG.BIN` to CSV.
 """
 

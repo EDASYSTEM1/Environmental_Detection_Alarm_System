@@ -3,7 +3,7 @@
 //
 //  单 100 MHz 主时钟域（传感器/快照/报警/OLED+数码管/串口/按键）
 //  + 74.25 MHz VGA 像素子域（封装于 vga_disp 内部，经握手邮箱安全跨时钟域）。
-//  蜂鸣器保持本工程既定配置：ACTIVE_BUZZER = 1，引脚 BUZZ = H4。
+//  有源蜂鸣器 BUZZ = H2 (JD7)，JD 上排四路数字信号驱动补光灯、风扇和继电器。
 // ============================================================================
 `default_nettype none
 
@@ -20,7 +20,8 @@ module sys_top #(
     parameter integer SCENE_DEBOUNCE_CYCLES   = 50_000_000,
     parameter integer TH_AUTO_INIT_SAMPLE     = 1,
     parameter integer ALS_AUTO_INIT_SAMPLE    = 1,
-    parameter integer ALARM_BOOT_GRACE_TICKS  = 3
+    parameter integer ALARM_BOOT_GRACE_TICKS  = 3,
+    parameter integer FAN_COAST_CYCLES        = CLK_HZ / 4
 ) (
     input  wire        CLK100MHZ,     // E3   100 MHz
     input  wire        CPU_RESETN,    // C12  复位，低有效
@@ -53,8 +54,12 @@ module sys_top #(
     output wire        VGA_HS,
     output wire        VGA_VS,
 
-    // ---------------- Pmod JD：自制蜂鸣器模块 ----------------
-    output wire        BUZZ,
+    // ---------------- JD 蜂鸣器和执行器 ----------------
+    output wire        BUZZ,          // JD7 / H2
+    output wire        FAN_IN1,      // JD3 / G1, H 桥 IN1
+    output wire        FAN_IN2,      // JD2 / H1, H 桥 IN2
+    output reg         HUMID_RELAY_N = 1'b1, // JD1 / H4，0 吸合、1 释放
+    output wire        WS2812_DIN,   // JD4 / G3，灯带 DIN
 
     // ---------------- 板载 3.5 mm PWM 音频口（阶段 9B）----------------
     output wire        AUD_PWM,
@@ -475,8 +480,9 @@ module sys_top #(
         .status_led      (sd_status)
     );
 
-    // LED[8:0] 保留报警/蜂鸣指示；LED[15:9] 复用为 SD 状态指示
-    assign LED = {sd_status, alarm_led[8:0]};
+    // shy 的 LD8 在报警允许发声期间常亮，包含分段蜂鸣的停顿与语音播放。
+    wire audible_alarm = (alarm_level >= 4'd2) && cfg_buzz_en && !cfg_global_mute;
+    assign LED = {sd_status, audible_alarm, alarm_led[7:0]};
 
     // ========================================================================
     // 5. 显示（OLED + 8 位数码管 / 720p VGA）
@@ -501,7 +507,62 @@ module sys_top #(
         .seg           (SEG)
     );
 
-    vga_disp u_disp_vga (
+    wire fan_request, fan_reverse, humid_request;
+    wire strip_enable, strip_force_on;
+    wire [7:0] strip_level;
+    localparam integer STRIP_MAX = 96;
+    // 与板载报警灯共用越限判定。离线通道立即退出选色，其他通道继续工作。
+    wire [5:0] strip_alarms = {alarm_detail[5:4],
+                               alarm_detail[3:2] & {2{!eff_fault_detail[1]}},
+                               alarm_detail[1:0] & {2{!eff_fault_detail[0]}}};
+
+    ws2812_drv #(
+        .CLK_HZ     (CLK_HZ),
+        .N_LED      (25),
+        .BR_MAX     (STRIP_MAX)
+    ) u_ws2812 (
+        .clk           (CLK100MHZ),
+        .rst           (rst),
+        .tick          (tick_1hz),
+        .alarm_detail  (strip_alarms),
+        .lux_valid     (eff_sensor_status[1] && !eff_fault_detail[2]),
+        .enable_light  (strip_enable),
+        .force_on      (strip_force_on),
+        .applied_level (strip_level),
+        .dout          (WS2812_DIN)
+    );
+    wire [1:0] fan_command = !fan_request ? 2'b00 : (fan_reverse ? 2'b01 : 2'b10);
+    localparam integer FAN_WAIT_BITS = (FAN_COAST_CYCLES < 2) ? 1 : $clog2(FAN_COAST_CYCLES);
+    localparam [FAN_WAIT_BITS-1:0] FAN_WAIT_LOAD =
+        (FAN_COAST_CYCLES > 0) ? FAN_COAST_CYCLES - 1 : 0;
+    reg [FAN_WAIT_BITS-1:0] fan_wait = FAN_WAIT_LOAD;
+    reg [1:0] fan_drive = 2'b00;
+
+    // 两路均由寄存器驱动。撤销或改变转向时，先保持 00，再接受最新命令。
+    always @(posedge CLK100MHZ) begin
+        if (rst) begin
+            fan_drive <= 2'b00;
+            fan_wait  <= FAN_WAIT_LOAD;
+        end else if ((fan_drive != 2'b00) && (fan_drive != fan_command)) begin
+            fan_drive <= 2'b00;
+            fan_wait  <= FAN_WAIT_LOAD;
+        end else if (fan_wait != 0) begin
+            fan_wait <= fan_wait - 1'b1;
+        end else begin
+            fan_drive <= fan_command;
+        end
+    end
+
+    assign {FAN_IN1, FAN_IN2} = fan_drive;
+
+    always @(posedge CLK100MHZ) begin
+        if (rst)
+            HUMID_RELAY_N <= 1'b1;
+        else
+            HUMID_RELAY_N <= ~humid_request;
+    end
+
+    vga_disp #(.STRIP_MAX(STRIP_MAX)) u_disp_vga (
         .clk             (CLK100MHZ),
         .rst             (rst),
         .temp_x10        (eff_temp_x10),
@@ -542,6 +603,12 @@ module sys_top #(
         .cfg_test_mode    (cfg_test_mode),
         .cfg_audio_mode   (cfg_audio_mode),
         .home_box_id_out  (home_box_id_sys),
+        .strip_enable     (strip_enable),
+        .strip_force_on   (strip_force_on),
+        .strip_level      (strip_level),
+        .fan_request      (fan_request),
+        .fan_reverse      (fan_reverse),
+        .humid_request    (humid_request),
         .vga_r           (VGA_R),
         .vga_g           (VGA_G),
         .vga_b           (VGA_B),

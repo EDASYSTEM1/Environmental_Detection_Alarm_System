@@ -9,6 +9,8 @@ gen_font.py —— 生成 common/font_rom.v（8x8 点阵字模，SSD1306 页模�
 改字模：直接改下面的 PAT 表，重新跑本脚本即可（不要手改 font_rom.v）。
 """
 
+from pathlib import Path
+
 PAT = {
     " ": ["     ", "     ", "     ", "     ", "     ", "     ", "     "],
     "!": ["  #  ", "  #  ", "  #  ", "  #  ", "  #  ", "     ", "  #  "],
@@ -101,7 +103,8 @@ out.append("    end")
 out.append("")
 out.append("endmodule")
 
-with open(r"E:\fpga_course_design\v3_env_monitor_framework\common\font_rom.v", "w",
+font_rom = Path(__file__).resolve().parents[1] / "common" / "font_rom.v"
+with font_rom.open("w",
           encoding="utf-8", newline="\n") as f:
     f.write("\n".join(out) + "\n")
 

@@ -12,10 +12,9 @@ module tb_vga_actuator_ctrl;
     reg               rst               = 1'b1;
     reg signed [15:0] temp_x10          = 16'sd250;
     reg        [15:0] humi_x10          = 16'd550;
-    reg        [15:0] lux               = 16'd320;
+    reg         [7:0] strip_level       = 8'd0;
     reg signed [15:0] t_max_x10         = 16'sd300;
     reg        [15:0] h_min_x10         = 16'd350;
-    reg        [15:0] l_min             = 16'd80;
     reg        [5:0]  alarm_detail      = 6'd0;
     reg        [2:0]  fault_detail      = 3'b000;
     reg               auto_react_master = 1'b1;
@@ -38,10 +37,9 @@ module tb_vga_actuator_ctrl;
         .rst               (rst),
         .temp_x10          (temp_x10),
         .humi_x10          (humi_x10),
-        .lux               (lux),
+        .strip_level       (strip_level),
         .t_max_x10         (t_max_x10),
         .h_min_x10         (h_min_x10),
-        .l_min             (l_min),
         .alarm_detail      (alarm_detail),
         .fault_detail      (fault_detail),
         .auto_react_master (auto_react_master),
@@ -60,6 +58,7 @@ module tb_vga_actuator_ctrl;
     );
 
     integer errors = 0;
+    integer level, pct_errors, expected_pct;
 
     task check;
         input [255:0] name;
@@ -86,11 +85,28 @@ module tb_vga_actuator_ctrl;
         // 1) 舒适区间：全部待机
         check("normal all standby", !led_on && !fan_on && !humid_on);
 
-        // 2) 过暗 (l_low=1, lux=20, l_min=80 -> 45 + 60*11/16 = 86%)
-        lux          = 16'd20;
-        alarm_detail = 6'b100000;
+        // 帧反馈为 48/96，界面应显示 50%。
+        strip_level  = 8'd48;
         repeat (2) @(posedge clk);
-        check("low lux -> LED on 86%", led_on && (led_pct == 7'd86) && (led_reason == 3'd2));
+        check("normal light displays half", led_on && (led_pct == 7'd50) && (led_reason == 3'd5));
+        alarm_detail = 6'b100000;
+        strip_level  = 8'd96;
+        repeat (2) @(posedge clk);
+        check("low light displays full", led_on && (led_pct == 7'd100) && (led_reason == 3'd2));
+        alarm_detail = 6'b010000;
+        strip_level  = 8'd0;
+        repeat (2) @(posedge clk);
+        check("high light displays off", !led_on && (led_pct == 7'd0) && (led_reason == 3'd3));
+
+        pct_errors = 0;
+        for (level = 0; level < 256; level = level + 1) begin
+            @(negedge clk);
+            strip_level = level[7:0];
+            expected_pct = (level >= 96) ? 100 : (level * 100 + 48) / 96;
+            @(posedge clk); #1;
+            if (led_pct !== expected_pct[6:0]) pct_errors = pct_errors + 1;
+        end
+        check("all 256 brightness percentages", pct_errors == 0);
 
         // 3) 过热 (t_high=1, temp=35.0C, t_max=30.0C -> 1600 + 50*14 = 2300 RPM)
         temp_x10     = 16'sd350;
@@ -111,23 +127,27 @@ module tb_vga_actuator_ctrl;
 
         // 6) 三路全离线 -> AUTO 全部退回待机
         fault_detail = 3'b111;
+        strip_level  = 8'd0;
         repeat (2) @(posedge clk);
         check("all fault -> AUTO standby", !led_on && !fan_on && !humid_on);
 
-        // 6b) 单路离线隔离：仅光照离线 (3'b100)，过热风扇与干旱加湿器照常自动联动
+        // 6b) 仅光照离线时，温湿度报警仍驱动灯带和独立执行器。
         alarm_detail = 6'b101001; // l_low + h_low + t_high
         fault_detail = 3'b100;    // only lux offline
+        strip_level  = 8'd96;
         repeat (2) @(posedge clk);
-        check("lux-only fault -> LED off, FAN/HUMID on", !led_on && fan_on && humid_on);
+        check("lux fault: T/H alarm active", led_on && led_reason == 3'd6 && fan_on && humid_on);
         fault_detail = 3'b000;
 
         // 7) 总闸关闭 (MANUAL 模式)：AUTO 不动，但手动 ON 强制生效
         auto_react_master = 1'b0;
         alarm_detail      = 6'b101001;
+        strip_level       = 8'd0;
         repeat (2) @(posedge clk);
         check("master off -> AUTO off", !led_on && !fan_on && !humid_on);
 
         led_mode   = 2'd1; // MANUAL ON
+        strip_level = 8'd96;
         fan_mode   = 2'd1;
         humid_mode = 2'd2; // MANUAL OFF
         repeat (2) @(posedge clk);

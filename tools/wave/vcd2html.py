@@ -2,9 +2,6 @@
 """
 vcd2html.py —— 把 VCD 波形转成一个「能交互看」的 HTML（滚轮缩放 / 拖拽平移 / 悬停读值）
 
-为什么不用 GTKWave：校园网/SourceForge 下不下来，Vivado 又没 xsim 授权。
-浏览器人人都有，所以直接把波形做成一个自包含 HTML，双击就能看。
-
 用法：
     python tools\\wave\\vcd2html.py wave_uart.vcd uart.html "UART 8N1 发送时序"
 """

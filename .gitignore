@@ -1,13 +1,9 @@
-# ============================================================================
-#  .gitignore —— 只提交「源码 / 约束 / 脚本 / 文档」
-#
-#  维护人：组长（组员不得擅自改规则，见 docs/团队约定.md 第七章）
-#  提交前自检：git status 应只显示你自己改的文件
-# ============================================================================
-
-# ---- Vivado 本地工程与运行目录（用 scripts/create_project.tcl 本地重建）----
-work/
-vivado_proj/
+# Local Vivado projects, runs and generated IP products
+/work/
+/vivado_proj/
+/reports/
+/logs/
+.Xil/
 *.xpr
 *.runs/
 *.cache/
@@ -16,10 +12,6 @@ vivado_proj/
 *.sim/
 *.srcs/
 *.ip_user_files/
-*.hbs/
-.Xil/
-
-# ---- Vivado 日志、缓存与编译产物 ----
 *.jou
 *.log
 *.str
@@ -28,7 +20,6 @@ vivado_proj/
 *.wcfg
 *.dcp
 *.ltx
-*.bit
 *.rpt
 *.backup.*
 usage_statistics_webtalk.*
@@ -36,48 +27,36 @@ webtalk*
 fsm_encoding.os
 clockInfo.txt
 
-# ---- 仿真中间产物（Icarus / Vivado xsim / VGA 帧导出）----
-work_iverilog/
+# Share only the board-tested JTAG image from bitstream/
+*.bit
+/bitstream/*
+!/bitstream/top.bit
+
+# Simulation outputs and captured frames
+/work_iverilog/
 xsim.dir/
 *.vvp
 *.vcd
 *.fst
+*.ppm
 xvlog.*
 xelab.*
 xsim.*
-*.ppm
+/tools/wave/*.html
+/tools/wave/*.png
+/docs/接口协议_导出.docx
 
-# ---- 波形工具生成的本地文件（只提交 docs/waveforms 里的成品 PNG）----
-tools/wave/*.vvp
-tools/wave/*.vcd
-tools/wave/*.png
-tools/wave/*.html
+# User-generated FAT32 payloads (ROM initializers under modules/ are source)
+/tf_card/AUDIO/
+/tf_card/IMAGES/
+/tf_card/LOGS/
 
-# ---- QSPI 镜像与配置报告（本机烧不了 Flash，不需要入库）----
-bitstream/*.bin
-bitstream/*.prm
-
-# ---- IP 核：只提交 .xci 配方，生成产物一律忽略 ----
-ip/*/*
-!ip/*/*.xci
-
-# ---- TF 卡本地生成大二进制资产（由 tools/gen_tf_scenes.py 与 tools/gen_voice_pack.py 一键生成）----
-tf_card/AUDIO/*.BIN
-tf_card/AUDIO/*.bin
-
-# ---- Python 缓存 / 编辑器 / 系统杂项 ----
+# Local Python and editor state
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
 .vscode/
 *.swp
 Thumbs.db
 desktop.ini
 .DS_Store
-
-# ============================================================================
-#  例外：下面这几样**要**入库（放在最后，覆盖上面的通配规则）
-# ============================================================================
-# top.bit 故意入库（3.7 MB）：本机烧不了 Flash，组员拿到仓库可直接下载验证
-!bitstream/*.bit
-!bitstream/.gitkeep
-!logs/.gitkeep

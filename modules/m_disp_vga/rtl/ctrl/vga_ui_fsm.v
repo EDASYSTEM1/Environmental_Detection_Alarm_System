@@ -43,7 +43,7 @@ module vga_ui_fsm #(
     // 系统设置与执行器模式
     output reg                auto_react_master, // 1=ENABLED, 0=MANUAL
     output reg         [1:0]  led_mode,          // 0=AUTO, 1=ON, 2=OFF
-    output reg         [1:0]  fan_mode,          // 0=AUTO, 1=ON, 2=OFF
+    output reg         [1:0]  fan_mode,          // 0=AUTO, 1=FWD, 2=OFF, 3=REV
     output reg         [1:0]  humid_mode,        // 0=AUTO, 1=ON, 2=OFF
     output reg                cfg_buzz_en,       // 对应 SW[10]
     output reg                cfg_global_mute,   // 对应 SW[11]
@@ -369,7 +369,7 @@ module vga_ui_fsm #(
                                 case (setting_cursor)
                                     4'd0:  auto_react_master <= ~auto_react_master;
                                     4'd1:  led_mode          <= next_tri_mode(led_mode);
-                                    4'd2:  fan_mode          <= next_tri_mode(fan_mode);
+                                    4'd2:  fan_mode          <= fan_mode + 2'd1; // AUTO -> FWD -> OFF -> REV
                                     4'd3:  humid_mode        <= next_tri_mode(humid_mode);
                                     4'd4:  cfg_buzz_en       <= ~cfg_buzz_en;
                                     4'd5:  cfg_global_mute   <= ~cfg_global_mute;

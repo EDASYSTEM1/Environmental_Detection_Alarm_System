@@ -237,6 +237,18 @@ module tb_vga_ui_fsm;
         press_btn(0); // OFF -> AUTO
         check("item 1 LED -> AUTO",      led_mode == 2'd0);
 
+        press_btn(2); // cursor -> 2 (FAN)
+        check("item 2 FAN starts AUTO", fan_mode == 2'd0);
+        press_btn(0);
+        check("item 2 FAN -> FWD", fan_mode == 2'd1);
+        press_btn(0);
+        check("item 2 FAN -> OFF", fan_mode == 2'd2);
+        press_btn(0);
+        check("item 2 FAN -> REV", fan_mode == 2'd3);
+        press_btn(0);
+        check("item 2 FAN -> AUTO", fan_mode == 2'd0);
+        press_btn(1); // cursor -> 1 (LED)
+
         // 跳到 item 7 (UI THEME): 从 cursor=1 往上 (1->0->10->9->8->7)
         press_btn(1); // -> 0
         press_btn(1); // -> 10 (wrap)

@@ -90,17 +90,27 @@ set_property -dict { PACKAGE_PIN D17   IOSTANDARD LVCMOS33 } [get_ports { OLED_D
 set_property -dict { PACKAGE_PIN E17   IOSTANDARD LVCMOS33 } [get_ports { OLED_RES }]
 
 ## ============================================================================
-##  Pmod JB —— Pmod HYGRO 温湿度（I2C）：1=SCL 2=SDA
-##  上板前请按模块丝印核对 1/2 脚；若模块排列不同，改这里两行即可。
+##  Pmod JB —— Pmod HYGRO 温湿度（6 针 I2C 模块）
+##
+##  ⚠️ 官方手册（Pmod HYGRO Reference Manual, J1 Pinout）：
+##       1=NC  2=NC  3=SCL  4=SDA  5=GND  6=VCC
+##     注意 SCL/SDA **不在 1/2 脚**，第一次配的时候我按 1/2 脚写是错的，已按手册修正。
+##  6 针模块插在 12 针排针的 1~6 脚（上排），所以：
+##       SCL = JB[3] = G16     SDA = JB[4] = H14
 ## ============================================================================
-set_property -dict { PACKAGE_PIN D14   IOSTANDARD LVCMOS33 } [get_ports { HYGRO_SCL }]
-set_property -dict { PACKAGE_PIN F16   IOSTANDARD LVCMOS33 } [get_ports { HYGRO_SDA }]
+set_property -dict { PACKAGE_PIN G16   IOSTANDARD LVCMOS33 } [get_ports { HYGRO_SCL }]
+set_property -dict { PACKAGE_PIN H14   IOSTANDARD LVCMOS33 } [get_ports { HYGRO_SDA }]
 
 ## ============================================================================
-##  Pmod JC —— Pmod ALS 光照（SPI）：1=CS 2=SCLK 3=MISO
+##  Pmod JC —— Pmod ALS 光照（6 针 SPI 模块，板载 ADC081S021，8 位）
+##
+##  ⚠️ 官方手册（Pmod ALS Reference Manual）：
+##       1=~CS  2=NC  3=MISO  4=SCLK  5=GND  6=VCC
+##       读一次 = CS 拉低 + 16 个 SCLK，SCLK 上限 4 MHz
+##       MISO = JC[3] = J2      SCLK = JC[4] = G6      CS = JC[1] = K1
 ## ============================================================================
 set_property -dict { PACKAGE_PIN K1    IOSTANDARD LVCMOS33 } [get_ports { ALS_CS }]
-set_property -dict { PACKAGE_PIN F6    IOSTANDARD LVCMOS33 } [get_ports { ALS_SCLK }]
+set_property -dict { PACKAGE_PIN G6    IOSTANDARD LVCMOS33 } [get_ports { ALS_SCLK }]
 set_property -dict { PACKAGE_PIN J2    IOSTANDARD LVCMOS33 } [get_ports { ALS_MISO }]
 
 ## ============================================================================
@@ -122,10 +132,43 @@ set_property -dict { PACKAGE_PIN B11   IOSTANDARD LVCMOS33 } [get_ports { VGA_HS
 set_property -dict { PACKAGE_PIN B12   IOSTANDARD LVCMOS33 } [get_ports { VGA_VS }]
 
 ## ============================================================================
-##  音频（蜂鸣器）：AUD_PWM 输出方波，AUD_SD 必须为 1
+##  正对 JD 插孔、3.3 V 在左，上排从左到右（物理编号 JD6..JD1）：
+##  3.3 V，GND，补光灯，风扇 IN1，风扇 IN2，加湿器继电器 IN。
+##  蜂鸣器接 JD7（H2），位于 JD1 正下方。
+## ============================================================================
+set_property -dict { PACKAGE_PIN H2  IOSTANDARD LVCMOS33 } [get_ports { BUZZ }]
+set_property -dict { PACKAGE_PIN G3   IOSTANDARD LVCMOS33 } [get_ports { WS2812_DIN }]
+set_property -dict { PACKAGE_PIN G1   IOSTANDARD LVCMOS33 } [get_ports { FAN_IN1 }]
+set_property -dict { PACKAGE_PIN H1   IOSTANDARD LVCMOS33 } [get_ports { FAN_IN2 }]
+set_property -dict { PACKAGE_PIN H4   IOSTANDARD LVCMOS33 } [get_ports { HUMID_RELAY_N }]
+
+## ============================================================================
+##  板载 3.5 mm PWM 音频口（阶段 9B：三态开漏降噪 PWM + 功放关断防爆音）
 ## ============================================================================
 set_property -dict { PACKAGE_PIN A11   IOSTANDARD LVCMOS33 } [get_ports { AUD_PWM }]
 set_property -dict { PACKAGE_PIN D12   IOSTANDARD LVCMOS33 } [get_ports { AUD_SD }]
+
+## ============================================================================
+##  板载 USB-UART —— 串口上报（115200 8N1）
+##
+##  Nexys A7 的 FTDI 芯片有两个通道：A=JTAG（烧板），B=UART。
+##  两个通道共用板子标着 "PROG/UART" 的那一个 microUSB 口，
+##  所以在电脑上会同时出现"一个 JTAG 设备 + 一个 COM 口"，不需要额外接线。
+##
+##  注意方向：FTDI 侧的命名是 uart_rxd_out（FPGA 发出去）/ uart_txd_in（FPGA 收），
+##  我们用到的发送脚是 uart_rxd_out = D4。
+## ============================================================================
+set_property -dict { PACKAGE_PIN D4    IOSTANDARD LVCMOS33 } [get_ports { UART_TXD }]
+
+## ============================================================================
+##  板载 microSD (J1 卡槽，SPI 模式)：SD_RESET 低有效供电，SD_CD 低有效插卡检测
+## ============================================================================
+set_property -dict { PACKAGE_PIN A1    IOSTANDARD LVCMOS33 } [get_ports { SD_CD }]
+set_property -dict { PACKAGE_PIN E2    IOSTANDARD LVCMOS33 } [get_ports { SD_RESET }]
+set_property -dict { PACKAGE_PIN B1    IOSTANDARD LVCMOS33 } [get_ports { SD_SCK }]
+set_property -dict { PACKAGE_PIN C1    IOSTANDARD LVCMOS33 } [get_ports { SD_MOSI }]
+set_property -dict { PACKAGE_PIN C2    IOSTANDARD LVCMOS33 } [get_ports { SD_MISO }]
+set_property -dict { PACKAGE_PIN D2    IOSTANDARD LVCMOS33 } [get_ports { SD_CS_N }]
 
 ## ============================================================================
 ##  Bitstream 配置属性（板载 QSPI Flash：S25FL128S 16 MiB，Quad-SPI x4）

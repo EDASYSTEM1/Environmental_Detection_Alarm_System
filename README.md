@@ -1,175 +1,95 @@
-# 环境监测警报系统 · FPGA 框架（Nexys A7-100T）
+# Nexys A7 环境监测与报警系统
 
-> **课程**：FPGA 课程设计　**板卡**：Digilent Nexys A7-100T（Artix-7 **XC7A100T-1CSG324C**）
-> **工具链**：Vivado 2026.1（`E:\vivado\2026.1\Vivado\bin\vivado.bat`）+ Icarus Verilog（`C:\iverilog\bin`）
-> **仓库形态**：`main`（可交付）/ `develop`（集成）/ `feature/*`（各人）
-> **当前状态**：🟡 **框架骨架**（2026-11-25）—— 全部模块已连线、可仿真、可综合，但传感器和显示还是空壳。
+基于 Digilent Nexys A7-100T 的 Verilog 工程。系统采集温度、相对湿度和照度，在 720p VGA 菜单、OLED、数码管与 USB 串口显示读数，并驱动 WS2812B 灯带、双向风扇、加湿器继电器和有源蜂鸣器。VGA 菜单可调整报警阈值，也可注入模拟读数，直接测试外设。
 
----
+## 快速上板
 
-## 一、这是什么
+1. 下载仓库内的 [top.bit](bitstream/top.bit)。它适用于 Nexys A7-100T，器件型号为 `xc7a100tcsg324-1`。
+2. 给开发板上电，用数据线连接 **PROG/UART** 口。在 Vivado Hardware Manager 中选择 **Open Target → Auto Connect → Program Device**，选择刚下载的位流。JTAG 配置在掉电后清除。
+3. 接上 VGA 显示器。在 HOME 页按右键依次进入 DATA、CONFIG。CONFIG 中用上下键选中外设，按中键切换模式；DATA 中可编辑温度、湿度和光照上下限。板载背景可直接显示，无需插卡。
 
-三个人并行做同一个 FPGA 系统，最怕两件事：**接口对不上**和**改顶层互相冲突**。
-所以这个仓库先把"总框架"搭好：模块怎么划分、端口叫什么、数据什么格式、谁的代码放哪里，
-全部**定死**，然后三个人只在各自目录里填肉。
+Windows 用户也可在 **Vivado Command Prompt** 中，从仓库根目录运行 `.\tools\program_board.bat` 下载位流。
 
-```
-        ┌──────────────────────────────────────────────────────────────┐
-        │  Pmod JB ─► th_sensor ──┐                                    │
-        │  Pmod JC ─► light_sensor┤                                    │
-        │                          ▼                                   │
- 100 MHz ─► tick_gen ─►      sensor_snapshot ──► alarm_ctrl ──► LED/蜂鸣器
-        │                          │                                   │
-        │             SW[15:0] ────┘                                   │
-        │                          ├──► disp_ctrl ──► Pmod OLED + 8 位数码管
-        │                          └──► vga_disp  ──► 板载 VGA（外接显示器）
-        └──────────────────────────────────────────────────────────────┘
-```
+## 接线与控制
 
-## 二、现在有什么（骨架阶段）
+| 接线 | 外设 | 用途 |
+|---|---|---|
+| JA / JB / JC | Pmod OLED / HYGRO / ALS | 显示、温湿度采集、光照采集 |
+| JD4 · G3 | WS2812B 灯带第一颗 DIN | 25 颗灯共用同一颜色；外部 5 V 供电，与板卡共地 |
+| JD3 · G1 / JD2 · H1 | 风扇 H 桥 IN1 / IN2 | `10` 正转、`01` 反转、`00` 停止，换向间隔至少 250 ms |
+| JD1 · H4 | 加湿器继电器 IN | 低电平吸合，复位时释放 |
+| JD7 · H2 | 有源蜂鸣器控制输入 | 报警提示；SW10 为蜂鸣允许，SW11 为全局静音 |
 
-| 模块 | 文件 | 负责人 | 状态 | 现在能看到什么 |
-|---|---|---|---|---|
-| `sys_top` | `top/sys_top.v` | 组长 | ✅ 已连线 | 整个系统综合通过（骨架版） |
-| `rst_sync` / `tick_gen` / `debounce` / `sensor_snapshot` / `vga_timing` | `common/` | 组长 | ✅ 已实现 | 复位、1Hz/10Hz/1kHz 节拍、按键消抖、数据快照、VGA 时序 |
-| `th_sensor` | `modules/m_sensor_th/rtl/` | 成员B | ⬜ **空壳** | 恒输出 25.3 ℃ / 55.0 %RH |
-| `light_sensor` | `modules/m_sensor_light/rtl/` | 成员B | ⬜ **空壳** | 恒输出 320 lux |
-| `alarm_ctrl` | `modules/m_alarm/rtl/` | 组长 | 🟢 简化版可用 | LED 显示报警等级/来源，蜂鸣器出声 |
-| `disp_ctrl` | `modules/m_disp_oled/rtl/` | 组长 | ⬜ **空壳** | OLED 黑屏、数码管全灭 |
-| `vga_disp` | `modules/m_disp_vga/rtl/` | 成员C | ⬜ **空壳** | 显示器能锁上信号，画面全黑 |
+从 3.3 V 在左的方向看，JD 上排依次是 **3.3 V、GND、灯带、风扇 IN1、风扇 IN2、继电器**。蜂鸣器接下排最右、JD1 正下方。板载 LD0–LD3 以二进制显示报警等级，LD4–LD7 分别表示温度、湿度、光照越限和传感器故障。LD8 在蜂鸣允许、未静音且报警等级达到 2 时常亮。LD9–LD15 指示 SD、DDR 场景加载与日志状态。[完整引脚分配](docs/引脚分配.md)
 
-**已通过**（本机 Icarus 12.0 实测）：
+### 自动联动
 
-```
-==== TH TEST PASSED ====      温湿度模块接口语义
-==== LIGHT TEST PASSED ====   光照模块接口语义
-==== ALARM TEST PASSED ====   报警 4 种判定 + 蜂鸣器门控
-==== SYS TEST PASSED ====     系统联调：复位/节拍/快照/报警/按键
-```
+在 CONFIG 页开启总自动联动，并把外设设置为 AUTO。默认正常区间为 **18–30 °C、35–75% RH、80–650 lux**，包含上下限端点。
 
-**还没做**（骨架阶段故意不做）：
+| 条件 | 灯带 | 风扇与加湿器 |
+|---|---|---|
+| 温湿度正常 | 暗时全白，每通道 96；正常时半白，每通道 48；过亮时熄灭 | 默认待机 |
+| 温度越限 | 高温红，低温蓝 | 高温触发风扇正转 |
+| 湿度越限 | 高湿绿，低湿黄 | 高湿触发风扇正转，低湿触发加湿 |
+| 温湿度都越限 | 先温度色、后湿度色，各保持一秒，连续交替 | 各自按触发条件执行 |
 
-- ❌ Vivado 综合/实现/时序（`WNS` 未知，等显示和传感器定稿后统一跑）；
-- ❌ OLED/数码管/VGA 的实际画面；
-- ❌ I2C/SPI 传感器真驱动；
-- ❌ 上板验证（当前所有输出是"安全静态电平"，上板只会亮 LED）。
+温湿度报警颜色优先于光照。手动模式下，灯带和加湿器支持 ON、OFF；风扇支持 FWD、OFF、REV。[灯带接线与颜色说明](docs/ws2812_dimmer.md)
 
-## 三、三步上手
+### 用按键逐个测试外设
 
-```bash
-# 1) 拿代码（仓库地址等组长给；现在只有本地 git 仓库）
-git clone <仓库地址> fpga-env-monitor
-cd fpga-env-monitor
-git checkout develop
+从 HOME 按两次 BTNR 到 CONFIG，用 BTNU、BTND 移到对应行。每按一次 BTNC 切换一档。
 
-# 2) 先跑仿真，确认环境没问题（约 5 秒）
-scripts\sim_iverilog.bat
-#    看到 4 个 TEST PASSED 就对了
+| 选中的行 | 从 AUTO 开始依次切换 | 观察结果 |
+|---|---|---|
+| 补光灯 | ON → OFF → AUTO | 全白、熄灭、恢复自动配色 |
+| 风扇 | FWD → OFF → REV → AUTO | 正转、停止、反转、恢复自动控制 |
+| 加湿器 | ON → OFF → AUTO | 继电器吸合并加湿、继电器释放、恢复自动控制 |
 
-# 3) 生成 Vivado 工程
-scripts\create_project.bat       # 约 30~60 秒
-#    然后双击 work\sys_proj\sys_proj.xpr 打开
+### 用拨码测试
+
+将 SW0–SW6 全部拨下、SW7–SW9 全部拨上，再将 SW13 拨上进入 TEST。拨上为 1。默认阈值下，此时灯带应为半亮白光。测试输入会实际驱动风扇和继电器。
+
+- 每次单独拨上一个开关。SW1 高温红、SW2 低温蓝、SW3 高湿绿、SW4 低湿黄、SW5 强光熄灯、SW6 弱光全白。每次观察后将该位拨回。
+- 同时拨上 SW1 和 SW4，灯带应红黄各亮一秒，风扇正转，继电器吸合。再拨上 SW5，红黄交替应继续。
+- 清除 SW1–SW6，将 SW13 拨下，恢复真实传感器输入。
+
+## 从源码重建
+
+本项目使用 **Vivado 2026.1**，需要安装 Artix-7 器件支持。以下 Windows 命令从仓库根目录运行。可以使用 Vivado Command Prompt，也可以把环境变量 `VIVADO` 设为本机 `vivado.bat` 的完整路径。
+
+```powershell
+.\scripts\create_project.bat
+.\scripts\build_bitstream.bat
 ```
 
-> ⚠️ **路径必须全英文**：Vivado 2026.1 在中文路径下综合会崩（0xC0000374），
-> 所以克隆到 `E:\fpga_course_design\v3_env_monitor_framework` 这类纯 ASCII 路径下。
+第一条命令创建 `work/sys_proj/sys_proj.xpr`，并从 [MIG 配置](scripts/mig_ddr2.prj) 生成 DDR2 IP；第二条完成综合、布局布线、时序检查和位流生成。输出为 `bitstream/top.bit`、`bitstream/top.bin` 和 `reports/` 下的实现报告。重新构建会更新本地位流。
 
-## 四、目录结构（每人在自己的格子里干活）
+直接使用 Vivado 命令行时，依次运行以下命令。
 
-```
-.
-├── top/
-│   ├── sys_top.v              ← 总连线（只有组长能改）
-│   └── sys_tb.v               ← 系统级仿真
-├── common/                    ← 共享基础设施（组长维护）
-│   ├── rst_sync.v             复位同步（异步置位 / 同步释放）
-│   ├── tick_gen.v             1kHz / 10Hz / 1Hz 节拍
-│   ├── debounce.v             按键 10ms 消抖
-│   ├── sensor_snapshot.v      数据快照 + 掉线检测
-│   └── vga_timing.v           640×480@60 时序（像素使能，不派生时钟）
-├── modules/
-│   ├── m_sensor_th/           ← 成员B：温湿度
-│   │   ├── rtl/th_sensor.v
-│   │   └── sim/tb_th_sensor.v
-│   ├── m_sensor_light/        ← 成员B：光照
-│   │   ├── rtl/light_sensor.v
-│   │   └── sim/tb_light_sensor.v
-│   ├── m_alarm/               ← 组长：报警判定
-│   │   ├── rtl/alarm_ctrl.v
-│   │   └── sim/tb_alarm.v
-│   ├── m_disp_oled/           ← 组长：OLED + 数码管
-│   │   └── rtl/disp_ctrl.v
-│   └── m_disp_vga/            ← 成员C：VGA
-│       └── rtl/vga_disp.v
-├── xdc/sys_pins.xdc           ← 全部引脚（改引脚只改这里）
-├── scripts/
-│   ├── create_project.tcl/.bat  一键建工程（glob 自动收文件，新增 .v 不用改脚本）
-│   ├── build_bitstream.tcl/.bat 综合+实现+bit
-│   └── sim_iverilog.bat         跑全部仿真
-├── tools/
-│   ├── hw_program.tcl           下载 bit 到板子
-│   └── program_board.bat        双击下载
-├── docs/
-│   ├── 接口协议.md            ★ 端口/数据格式/开关映射（唯一依据）
-│   ├── 分工与流程.md          ★ 分支、PR、每日流程、三条红线
-│   └── 引脚分配.md              引脚速查表
-├── ip/                        共享 IP 核（暂空）
-├── bitstream/                 生成的 bit/bin
-├── logs/                      脚本日志
-└── reports/                   时序/资源报告
+```sh
+vivado -mode batch -source scripts/create_project.tcl
+vivado -mode batch -source scripts/build_bitstream.tcl
 ```
 
-## 五、接口一句话
+## 仿真与版本校验
 
-- **一个时钟**：100 MHz `clk`，节奏用 `tick_1hz / tick_10hz / tick_1khz` 使能；
-- **复位**：内部 `rst` 高有效、同步释放（`rst_sync` 统一处理）；
-- **数据**：`temp_x10`（0.1 ℃，有符号）、`humi_x10`（0.1 %RH）、`lux`（1 lux），
-  每 1 Hz 更新一次并配 `valid` 单脉冲；
-- **谁也别碰**：`top/sys_top.v`、`xdc/sys_pins.xdc`、`docs/接口协议.md`（组长专属）。
+创建工程后，在 Vivado 选择 **Run Simulation → Run Behavioral Simulation**。默认仿真顶层为 `sys_tb`，完成后显示 `SYS TEST PASSED`。将仿真顶层改为 `tb_ws2812_drv`，可单独检查灯带线上 GRB 数据、脉宽、帧间锁存及报警交替。安装 Icarus Verilog 后也可运行 `.\scripts\sim_iverilog.bat`。
 
-详细端口表见 [docs/接口协议.md](docs/接口协议.md)。
+随附位流已下载至 Nexys A7-100T，读回 `DONE=1`、`CRC_ERROR=0`。对应整机仿真通过 83 项检查。可用以下 SHA-256 核对下载的位流。
 
-## 六、给组员的下一步（照这个开工）
+```text
+6072193ca500351a12b232e895ee9f1ad9c26ab87f945014c3563a3770c180a7
+```
 
-### 成员B（传感器）
+## 仓库导航
 
-1. 读 `docs/接口协议.md` 第 4.1 / 4.2 节，确认端口不动；
-2. `m_sensor_th`：写 I2C 主机（100 kHz）→ SHTC3 读 6 字节 → 换算成 `temp_x10 / humi_x10`；
-3. `m_sensor_light`：写 SPI 读 ADCS7476 → `adc_raw` → 标定成 `lux`；
-4. 把 `sim/tb_th_sensor.v`、`tb_light_sensor.v` 改成真时序测试（建议加 I2C 从机模型 / ADC 模型）；
-5. 分支 `feature/sensor_th`、`feature/sensor_light` 分别提 PR 到 `develop`。
-
-### 成员C（VGA）
-
-1. 读 `docs/接口协议.md` 第 4.5 节；`vga_timing` 已经给好，**不要自己造时钟**；
-2. 先用 `vga_disp.v` 里注释掉的彩条验证显示器能出图；
-3. 再做文字：`x` 坐标 ÷ 8 = 字符列，`y` ÷ 8 = 字符行，用 `common/font_rom.v`（下一步会加）画字；
-4. 画面内容与 OLED 一致（第 2/3 行显示温湿度和光照，报警时背景变红/橙）。
-
-### 组长（你）
-
-1. 把 v2 已验证的 SSD1306 驱动拆成 `oled_spi` + `text_engine` + `screen_ram`，接到 `disp_ctrl`；
-2. 数码管 8 位显示 `TT.T HH.H`；
-3. 加 `common/font_rom.v`（从 v2 复制，两边显示共用同一套字模）；
-4. 全部实现后跑 Vivado 综合/实现，记录 WNS 与资源，再上板。
-
-## 七、已知限制（别踩）
-
-| 限制 | 说明 |
+| 位置 | 内容 |
 |---|---|
-| Vivado BASIC 授权没有 xsim | 仿真统一用 Icarus（`scripts\sim_iverilog.bat`），Vivado 里跑仿真会报 license 错 |
-| 本机烧不了板载 QSPI Flash | 报 `Failure to set flash parameters`（试过 25+ 型号）。**断电后程序不保留**，每次上电要双击 `tools\program_board.bat` 重下载（约 40 秒） |
-| 中文路径 | 会崩，仓库放纯英文路径 |
-| SW[8]/SW[9] | 在 1.8 V bank，XDC 里必须 `LVCMOS18` |
+| [top](top)、[common](common)、[modules](modules) | 系统顶层、共用逻辑、各模块 RTL、仿真用例和显示 ROM |
+| [xdc](xdc)、[scripts](scripts) | 板级引脚、时钟约束、建工程与构建脚本 |
+| [docs](docs) | 接口、接线、操作说明与示例波形 |
+| [tools](tools)、[tf_card](tf_card) | 串口监视、下载、字库及可选 SD 卡素材工具 |
 
-## 八、和上一版（v2）的关系
+USB 串口配置为 **115200、8N1**。可选的 88 段中英语音包可在 Windows 上通过 `python tools/gen_voice_pack.py --backend sapi` 生成。高清背景可使用自备图片转换，所需格式及卡目录见 [TF 卡说明](tf_card/README.md)。
 
-`E:\fpga_course_design\v2_oled_time_display` 是"LED 流水灯 + 数码管 + OLED 时钟"的验证版，
-**本版继承它的两个成果**：OLED 在 **JA 口**的引脚与驱动思路、脚本/下载流程。
-按版本规则，v2 保持只读，本版是独立的新版本目录。
-
-## 九、版本
-
-| 日期 | 内容 |
-|---|---|
-| 2026-11-25 | 初始化框架：空壳模块 + 顶层连线 + XDC + 4 个脚本 + 3 份文档 + 4 个仿真全 PASS |
+工程沿用 [MIT 许可证](LICENSE)。随附字体及派生字模的授权和来源见 [第三方声明](THIRD_PARTY_NOTICES.md)。
